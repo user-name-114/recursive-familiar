@@ -16,9 +16,21 @@ export interface PipelineStats {
   triangles: number;
 }
 
+/** 水面镜像 pass 的计数器（water.ts 的 WaterSurface.mirror 满足这个形状）。 */
+export interface MirrorCounter {
+  calls: number;
+  triangles: number;
+}
+
 export interface Pipeline {
   composer: EffectComposer;
   readonly stats: PipelineStats;
+  /**
+   * S5：把镜像 pass 的计数器交给 pipeline。
+   * Reflector 在主 pass 内部重渲一遍场景，renderer.info 的累加值会把它算进去 ——
+   * 交给 pipeline 后 drawCallsMain 才是纯主 pass，镜像 pass 单列可读。
+   */
+  attachMirror(counter: MirrorCounter | null): void;
   setChapter(chapter: Chapter): void;
   resize(width: number, height: number): void;
   render(dt: number): void;
@@ -54,13 +66,16 @@ export function createPipeline(
   composer.setPixelRatio(renderer.getPixelRatio());
 
   const stats: PipelineStats = { drawCallsMain: 0, drawCallsMirror: 0, triangles: 0 };
+  let mirrorCounter: MirrorCounter | null = null;
 
   // 主 pass 读数：在 RenderPass 跑完的瞬间快照，避免把后处理全屏 pass 算进 drawCallsMain。
   const renderPass = new RenderPass(scene, camera);
   const renderScene = renderPass.render.bind(renderPass);
   renderPass.render = (...args: Parameters<typeof renderScene>): void => {
     renderScene(...args);
-    stats.drawCallsMain = renderer.info.render.calls;
+    const mirrorCalls = mirrorCounter ? mirrorCounter.calls : 0;
+    stats.drawCallsMirror = mirrorCalls;
+    stats.drawCallsMain = renderer.info.render.calls - mirrorCalls;
     stats.triangles = renderer.info.render.triangles;
   };
   composer.addPass(renderPass);
@@ -87,6 +102,9 @@ export function createPipeline(
   return {
     composer,
     stats,
+    attachMirror(counter: MirrorCounter | null) {
+      mirrorCounter = counter;
+    },
     setChapter(chapter: Chapter) {
       postTarget = cfg.chapters.curves[chapter].post;
     },
@@ -99,6 +117,10 @@ export function createPipeline(
     render(dt: number) {
       // autoReset = false 时必须手动 reset，否则读数只反映最后一个 pass。
       renderer.info.reset();
+      if (mirrorCounter) {
+        mirrorCounter.calls = 0;
+        mirrorCounter.triangles = 0;
+      }
       time += dt;
 
       // 章节 → 后处理强度，2~4 s 插值，不做硬切（S7 接管驱动量）

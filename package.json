@@ -11,6 +11,11 @@
     "typecheck": "tsc --noEmit",
     "shot": "node scripts/shot.mjs",
     "check:s2": "node scripts/checkS2.mjs",
+    "check:s4": "node scripts/checkS4.mjs",
+    "check:s5": "node scripts/checkS5.mjs",
+    "check:s6": "node scripts/checkS6.mjs",
+    "map": "node scripts/map.mjs",
+    "probe": "node scripts/probe.mjs",
     "stress:s3": "node scripts/stressS3.mjs"
   },
   "dependencies": {

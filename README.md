@@ -22,8 +22,10 @@ npm run build
 | `src/core/dreamConfig.ts` | 所有审美与尺度参数的唯一真源 |
 | `src/world/` | 周期模块结构生成与校验（纯数据，纯 Node 可跑） |
 | `scripts/checkS2.mjs` | 结构不变量验收（`npm run check:s2`） |
+| `scripts/checkS4~S6.mjs` | 材质 / 水面 / 灯带与装饰的验收（`npm run check:s4` / `check:s5` / `check:s6`） |
 
 ## 当前进度
 
-S0 仓库骨架、S1 空场景与后处理链、S2 结构生成与校验已完成；
-S3 起把结构数据变成可飞行的平铺巨构。逐 Sprint 的验收读数见 `memory-bank/progress.md`。
+S0~S6 已完成：骨架、空场景与后处理链、结构生成与校验、平铺巨构、瓷砖材质与双通道烘焙、泳池与水面、灯带与装饰。
+当前结构是通高中庭 + 四角阶梯镂空 + 跨中庭连桥 + 沿中庭连拱；S7 起是飞行 / 碰撞 / 章节 / 变体。
+逐 Sprint 的验收读数见 `memory-bank/progress.md`。

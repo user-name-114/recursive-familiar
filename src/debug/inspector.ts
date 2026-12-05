@@ -3,7 +3,12 @@ import type { Engine } from '../core/Engine';
 import type { QualityTier } from '../core/Quality';
 import type { VerifyReport } from '../core/verify';
 import type { ModuleSpec } from '../world/moduleSpec';
+import type { StructureMaterials } from '../world/materials';
+import type { LightShafts } from '../fx/lightShafts';
+import type { Luminaires } from '../world/luminaires';
+import type { Props } from '../world/props';
 import type { TileField } from '../world/tileField';
+import type { WaterSurface } from '../world/water';
 
 /** 自动化/调试句柄：截图与压力脚本通过 window.__RF 读渲染器、配置与自检报告。 */
 export interface DebugHandle {
@@ -12,6 +17,20 @@ export interface DebugHandle {
   tier: QualityTier;
   spec: ModuleSpec;
   tileField: TileField;
+  /** 结构材质 + 双通道增益 uniform（S4 验收时用来把 day / lamp 通道分别置 0）。 */
+  materials: StructureMaterials;
+  /** 水面：唯一镜像实例挂在哪个池、镜像 pass 的 draw call（S5 验收用）。 */
+  water: WaterSurface;
+  /** 灯带批次 + 天窗玻璃（S6 验收用：每层增益 / 天窗增益 / 灯数）。 */
+  luminaires: Luminaires;
+  /** 天窗光柱（S6 验收用：quad 数与增益）。 */
+  shafts: LightShafts;
+  /** 装饰与符号（S6 验收用：每类锚点数量）。 */
+  props: Props;
+  /** 启动时双通道顶点烘焙耗时（ms）。 */
+  bakeMs: number;
+  /** 烘焙内部统计：采样点数 / 去重后点数 / 去重耗时 / 主循环耗时（ms）。 */
+  bakeStats?: { samples: number; unique: number; dedupMs: number; loopMs: number };
   /** 同步渲染一帧并返回自检报告（必须在同一任务内读 drawing buffer）。 */
   measure(): VerifyReport;
   /** 摆相机：位置 + 注视点（S7 飞行接管后仅调试用）。 */

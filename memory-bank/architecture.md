@@ -14,6 +14,11 @@ Recursive Familiar/
 ├── scripts/browser.mjs          共享浏览器启动器（强制独立显卡 + GL 探测）
 ├── scripts/shot.mjs             定帧截图 + 渲染读数
 ├── scripts/stressS3.mjs         200 tile 压力验收（帧时间 / 内存 / draw calls）
+├── scripts/checkS4.mjs          S4 验收：4 机位 + 通道对照 + 硬边自检 + 周期一致性
+├── scripts/checkS5.mjs          S5 验收：镜像实例数 / 镜像 pass 计数 / 倒影结构 / 降级可读性
+├── scripts/checkS6.mjs          S6 验收：天窗亮面 / 光柱 quad 数 / 符号次数 / 灯带批次 / 泛光与板缝
+├── scripts/map.mjs              导出某一层的 ASCII 平面图（选机位用）
+├── scripts/probe.mjs            运行时扫参（day / lamp / env / hemi / exposure）并出分块读数
 ├── scripts/checkS2.mjs          S2 验收：纯 Node 跑 moduleSpec + validate
 ├── index.html
 ├── package.json                 three 锁 0.187.0
@@ -23,7 +28,7 @@ Recursive Familiar/
     ├── main.ts                  只做装配
     ├── core/                    Engine / Loop / State / Quality / dreamConfig / verify
     ├── world/                   moduleSpec / validate / lightBake / variant / tileField /
-    │                            builders / materials / envProbe / water / props
+    │                            builders / materials / envProbe / water / luminaires / props
     ├── shaders/                 dreamDiffusion.frag.glsl / water.frag.glsl / caustics.frag.glsl
     ├── fx/                      pipeline / DreamDiffusionPass / lightShafts / lightRig / torchCone
     ├── ui/panel.ts
@@ -42,20 +47,21 @@ Recursive Familiar/
 | `core/Loop.ts` | done（S0） | `createLoop(update, render, fixedStep?, maxSubSteps?): Loop` —— RAF + 固定步长；render 收到帧 dt |
 | `core/State.ts` | done（S0） | `AppState = boot / flight / idle / debug`、`createStateStore(initial)` |
 | `core/Quality.ts` | wip | `detectQuality(search): QualityTier`（URL `?q=` 覆盖 + 设备判定）、`QUALITY[tier]`；运行期自动降级待 S8 |
-| `core/verify.ts` | wip（S1） | `verify(renderer, cfg, rig, ctx?): VerifyReport` —— 显示域亮度直方图、`topLuma` / `seamStep` 判 fogOK、饱和度判 paletteOK；结构违规数待 S2/S8 |
-| `world/moduleSpec.ts` | done（S2） | `buildModule(seed, cfg): ModuleSpec`（纯函数，不 new THREE）—— 层 / 板 mask / 柱 / 连接 / 泳池 / 洞口 / 顶灯 / 天窗 / 锚点 |
+| `core/verify.ts` | wip（S4） | `verify(renderer, cfg, rig, ctx?): VerifyReport` —— 显示域亮度直方图、`topLuma` / `seamStep` 判 fogOK、饱和度判 paletteOK；结构违规数待 S2/S8 |
+| `world/moduleSpec.ts` | done（S2） | `buildModule(seed, cfg): ModuleSpec`（纯函数，不 new THREE）—— 层 / 板 mask / 柱 / 连接 / 连桥 / 连拱 / 泳池 / 洞口 / 顶灯 / 天窗 / 锚点 |
 | `world/validate.ts` | done（S2） | `validateStructure(spec, cfg): Violation[]`（纯函数）—— SPEC §2.3 全部不变量，违规带坐标 |
-| `world/lightBake.ts` | stub | `bakeLight(spec, cfg): { day: Float32Array; lamp: Float32Array }` |
+| `world/lightBake.ts` | done（S4） | `bakeLight(spec, cfg): { day: Float32Array; lamp: Float32Array }` |
 | `world/variant.ts` | stub | `variantAt(tx, tz, seed): Variant` |
-| `world/tileField.ts` | done（S3） | `class TileField { sync(camPos, force?); takeRebase(); rebase(); setVariant(v) }` —— 邻域重建（半径 = 雾能见距离）、节流、origin rebase |
-| `world/builders.ts` | done（S3） | `buildBatches(spec, cfg): GeometryBatches` —— 每层一个合并网格（板面/板底/板侧/池体，2 m 细分）+ 屋面 + 柱/梯段/爬梯单位几何与实例变换 |
-| `world/materials.ts` | wip（S3） | `createStructureMaterials(cfg)`（tileWhite 基色 + 顶点色相对染色）已实现；`kelvinToRGB` / `applyLightmapPatch` 待 S4 |
-| `world/envProbe.ts` | stub | `bakeEnvironment(renderer, cfg): Texture` —— 启动时烘焙 IBL cubemap |
-| `world/water.ts` | stub | `createWater(cfg): WaterSurface` —— 单实例 Reflector 复用 + 水面 shader |
-| `world/props.ts` | stub | `buildProps(spec, cfg): PropBatches` —— 盆栽 / 泳圈 / 鸭 / 符号（实例化） |
-| `fx/pipeline.ts` | done（S1） | `createPipeline(renderer, scene, camera, cfg, tier): Pipeline` —— HalfFloat + 显式 samples 的 RT → RenderPass → DreamDiffusionPass → UnrealBloomPass → OutputPass；主 pass 读数在 RenderPass 之后单独快照 |
+| `world/tileField.ts` | done（S3/S5） | `class TileField { sync(camPos, force?); takeRebase(); rebase(); setVariant(v) }` —— 邻域重建（半径 = 雾能见距离）、节流、origin rebase |
+| `world/builders.ts` | done（S3/S4） | `buildBatches(spec, cfg): GeometryBatches` —— 每层一个合并网格（板面/板底/板侧/池体/连桥，2 m 细分）+ 屋面 + 竖向构件合并网格 `verticals`（柱 / 梯段 / 爬梯 / 连拱） |
+| `world/materials.ts` | done（S4） | `createStructureMaterials(cfg)`（tileWhite 基色 + 顶点色相对染色）、`kelvinToRGB`、`applyLightmapPatch`（emissive 加光注入，结构与装饰共用） |
+| `world/envProbe.ts` | done（S4） | `bakeEnvironment(renderer, cfg): Texture` —— 启动时烘焙 IBL cubemap |
+| `world/water.ts` | done（S5） | `createWater(cfg): WaterSurface` —— 单实例 Reflector 复用 + 水面 shader |
+| `world/luminaires.ts` | done（S6） | `createLuminaires(options): Luminaires` —— 全部顶灯 1 个网格（`uLayerGain[6]` / `aDead`）+ 天窗磨砂玻璃圆盘 |
+| `world/props.ts` | done（S6） | `createProps(options): Props` —— 全部装饰与符号（盆栽是程序化的丛生棕榈与阔叶盆栽）合并成 1 个模块空间网格（实例 = tile 偏移）+ CRT 屏幕单独 `InstancedMesh`；复用 `applyLightmapPatch` |
+| `fx/pipeline.ts` | done（S1/S5） | `createPipeline(renderer, scene, camera, cfg, tier): Pipeline` —— HalfFloat + 显式 samples 的 RT → RenderPass → DreamDiffusionPass → UnrealBloomPass → OutputPass；主 pass 读数在 RenderPass 之后单独快照 |
 | `fx/DreamDiffusionPass.ts` | done（S1） | `createDreamDiffusionPass(cfg): ShaderPass` —— 单 pass：扩散 / 色差 / 颗粒 / 暗角 / 白平衡，强度全 uniform |
-| `fx/lightShafts.ts` | stub | `createLightShafts(cfg): LightShafts` —— 天窗光柱 quad（additive，≤6/tile） |
+| `fx/lightShafts.ts` | done（S6） | `createLightShafts(options): LightShafts` —— 六边形光筒（6 quad/tile）+ 异向光柱符号，additive |
 | `fx/lightRig.ts` | stub | `dayFactor(t)` / `kelvinAt(t)` / `createLightRig(scene, materials, cfg)` |
 | `fx/torchCone.ts` | stub | `createTorchCone(cfg): TorchCone` —— 手电光锥 mesh（additive，depthWrite false） |
 | `ui/panel.ts` | stub | `createPanel(cfg): Panel` —— §3.5 照明面板（DOM，只做输入与显示） |
@@ -67,18 +73,18 @@ Recursive Familiar/
 | `audio/soundscape.ts` | stub | `createSoundscape(cfg): Soundscape` —— Web Audio 现场合成 |
 | `debug/inspector.ts` | wip | `installDebugHandle(handle, search)`（`?debug=1` 下挂 `window.__RF`，含 `measure()`）已实现；pick / NoClip / 线框 / dump 待 S10 |
 | `shaders/dreamDiffusion.frag.glsl` | done（S1） | 径向扩散 + R/B 色差 + 颗粒 + 暗角 + 线性域白平衡 |
-| `shaders/water.frag.glsl` | stub | 覆盖 Reflector 的 shader（S5） |
-| `shaders/caustics.frag.glsl` | stub | 池底滚动焦散（S5） |
+| `shaders/water.frag.glsl` | done（S5） | 覆盖 Reflector 的 shader（S5） |
+| `shaders/caustics.frag.glsl` | done（S5） | 池底滚动焦散（S5） |
 
 ## 结构层判据的三处解释（SPEC 未明确或互相冲突，S2 定的口径）
 
-1. **支撑判据 = 层与层之间必须有贯通柱**（作者口径，2026-12-05 确认）。
-   SPEC §2.3 里"任意实心格 8 m 内有贯通到地面的柱"那条**已取消** ——
-   它与"水域不压柱格 + 地面层 24×16 m 大池"在几何上无法同时成立（池心距最近柱 12 m）。
-   现在只断言：柱从地面贯通到屋面、层 L 的柱是层 L−1 柱的超集、每层至少 `structure.minColumnsPerLayer` 根贯通柱。
-2. **上层泳池是 48×32 m 的宽池湾**（`structure.poolBay`），每层换一种切法。
-   宽池允许"池下楼板附近没有柱"，这是取消 8 m 判据后恢复的。
-3. **天窗正下方不参与灯覆盖判据**。竖井底的地面池由天窗直射照亮，不该再要求 8 m 内有灯；
+1. **支撑判据 = 层与层之间必须有贯通柱**（作者口径）。
+   断言：柱从地面贯通到屋面、层 L 的柱是层 L−1 柱的超集、每层至少 `structure.minColumnsPerLayer` 根贯通柱。
+   不要求任意实心格 8 m 内有柱 —— 那与"水域不压柱格 + 地面层 24×16 m 大池"在几何上无法同时成立（池心距最近柱 12 m）。
+   柱可以穿过中庭与四角镂空（直立地面、全高贯通），只排除水域格块。
+2. **连拱 / 拱廊不算内部隔墙**。沿中庭边缘的一圈连拱是通透的边缘构件，写进 `ModuleSpec.arcades`，
+   有独立校验（拱脚站在实心板上、拱段在连桥处断开）；`spec.walls` 仍然恒为空。
+3. **头顶是洞的格子不参与灯覆盖判据**。中庭与四角镂空下方由天窗自然光照亮，不该再要求 8 m 内有灯；
    洞口上方挂不了灯时，生成器会在最近的实心天花格上**补灯**，直到覆盖达标。
    顶层仍然有灯（挂在屋面的实心部分），不需要整层去灯。
 
@@ -90,7 +96,13 @@ Recursive Familiar/
 4. 双通道烘焙注入走 emissive（加光），不走 `vertexColors` 乘 albedo。
 5. 烘焙值上限 ≤ 1.0，正好落在 bloom 阈值之下；bloom 阈值在线性域 ≥ 1.0。
 6. 真实光源总数恒定 ≤ 3 且启动后全部存在；`shadowMap` 全程关闭。
-7. 全场只允许 1 个 `Reflector`；反射相机只渲染结构层。
+7. 全场只允许 1 个 `Reflector`；反射相机只渲染结构层（结构批次与真实光源都 `layers.enable(1)`，反射相机 `layers.set(1)`；
+   水面自身、装饰、半透明面只在 layer 0）。反射相机是 `Reflector.getReflectionCamera(camera)` 的克隆，**必须在启动时预先取出并改 layers**，
+   否则第一次渲染时才克隆，会带着主相机的 layers 跑一遍。
 8. `camera.far` 恒定 90 m（< 周期 128 m），雾能见距离 60 m；**邻域重建半径取雾能见距离**（60 < 周期/2 = 64 → 最多 2×2 个 tile）。
 9. origin rebase 只平移相机：tile 偏移由相机坐标推出，不另记原点账（否则会多减一次）。
-9. 后处理链固定为 RenderPass → DreamDiffusion → Bloom → Output，不新增全屏 pass。
+10. 后处理链固定为 RenderPass → DreamDiffusion → Bloom → Output，不新增全屏 pass。
+11. 顶灯灯面进镜像层（layer 1，多 1 次镜像 draw call）；装饰、CRT 屏幕、天窗玻璃、光柱只在 layer 0。
+12. 灯面与天窗玻璃是自写 `ShaderMaterial`：逐层增益 / 天窗增益 / 灯面强度都只写 uniform，不改材质属性、不重编译。
+13. 装饰全部合并成 1 个模块空间网格，泳圈 / 鸭的起伏自转在顶点着色器里做（`aPropCenter` + `aBob`），不逐帧改 CPU 数据。
+14. 连桥并入所在层的网格、连拱并入 `verticals`：它们与楼板、柱共用同一份 `ModuleSpec`，几何 / 烘焙 / 碰撞都不各自算坐标。

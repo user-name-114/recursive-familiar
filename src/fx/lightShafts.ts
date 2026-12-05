@@ -1,13 +1,193 @@
-import type * as THREE from 'three';
-import type { DreamConfig } from '../core/dreamConfig';
+import * as THREE from 'three';
+import { dreamConfig, type DreamConfig } from '../core/dreamConfig';
+import type { ModuleSpec } from '../world/moduleSpec';
+import type { TileRef } from '../world/water';
 
-export interface LightShafts {
-  readonly mesh: THREE.Object3D;
-  /** 透明度 ∝ dayGain^1.5，入夜迅速消失。 */
-  setDayGain(dayGain: number): void;
+/**
+ * lightShafts.ts —— 天窗光柱（SPEC §1.4 / §2.8）。
+ *
+ * 真体积光要 raymarch，不做：每个 tile ≤6 个 additive 大 quad，
+ * 软渐变 alpha（横向从中心向两侧衰减、纵向从顶向下衰减），`depthWrite: false`，`renderOrder` 排在水面之后。
+ * 透明度跟随时间曲线（S9 写 `gain`）。
+ *
+ * 另有 1 个“异向光柱”符号（从不可能方向来的光柱，锚点 kind = 'shaft'），单独计数。
+ */
+
+const MAX_TILES = 9;
+
+export interface LightShaftsOptions {
+  scene: THREE.Scene;
+  spec: ModuleSpec;
+  cfg?: DreamConfig;
 }
 
-/** 天窗下方的 additive 大 quad（每 tile ≤6 个），假体积光，不做 raymarch。 */
-export function createLightShafts(_cfg: DreamConfig): LightShafts {
-  throw new Error('createLightShafts 未实现：S6');
+export interface LightShafts {
+  update(tiles: readonly TileRef[]): void;
+  /** 光柱强度（S9 的时间曲线写这里；只改 uniform）。 */
+  readonly gain: { value: number };
+  /** 天窗光柱 quad 数（验收断言 ≤ 6）与异向光柱数。 */
+  readonly counts: { skylight: number; symbol: number };
+  dispose(): void;
+}
+
+const VERTEX = [
+  'attribute vec2 aShaftUv;',
+  'varying vec2 vShaftUv;',
+  'varying float vViewZ;',
+  '#include <common>',
+  'void main() {',
+  '	vec4 local = vec4( position, 1.0 );',
+  '	#ifdef USE_INSTANCING',
+  '		local = instanceMatrix * local;',
+  '	#endif',
+  '	vec4 mv = modelViewMatrix * local;',
+  '	vViewZ = - mv.z;',
+  '	vShaftUv = aShaftUv;',
+  '	gl_Position = projectionMatrix * mv;',
+  '}',
+].join('\n');
+
+const FRAGMENT = [
+  'uniform vec3 uColor;',
+  'uniform float uGain;',
+  'uniform float uFogDensity;',
+  'varying vec2 vShaftUv;',
+  'varying float vViewZ;',
+  '#include <common>',
+  'void main() {',
+  '	// u ∈ [-1,1] 横向、v ∈ [0,1] 纵向（0 = 底）',
+  '	// 光筒的切面：面内接近均匀，只在两侧收一点（避免六个切面之间出现硬缝）',
+  '	float across = 1.0 - 0.6 * vShaftUv.x * vShaftUv.x;',
+  '	float along = mix( 0.18, 1.0, vShaftUv.y );',
+  '	float fogFactor = 1.0 - exp( - uFogDensity * uFogDensity * vViewZ * vViewZ );',
+  '	float alpha = across * along * uGain * ( 1.0 - clamp( fogFactor, 0.0, 1.0 ) );',
+  '	gl_FragColor = vec4( uColor, alpha );',
+  '	#include <tonemapping_fragment>',
+  '	#include <colorspace_fragment>',
+  '}',
+].join('\n');
+
+export function createLightShafts(options: LightShaftsOptions): LightShafts {
+  const cfg = options.cfg ?? dreamConfig;
+  const { scene, spec } = options;
+  const period = spec.period;
+  const shaftCfg = cfg.render.shafts;
+
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  const quad = (
+    ax: number, ay: number, az: number,
+    bx: number, by: number, bz: number,
+    cx: number, cy: number, cz: number,
+    dx: number, dy: number, dz: number,
+  ): void => {
+    const base = positions.length / 3;
+    positions.push(ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz);
+    uvs.push(-1, 0, 1, 0, 1, 1, -1, 1);
+    indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  };
+
+  // ── 天窗光柱：六个切面围成的光筒（半径 < 天窗半径），从下往上看是一圈光、从侧面看是一根光柱 ──
+  // 不能用过轴线的径向竖直面：相机站在竖井轴线上时那些面正好侧对镜头，投影成零面积。
+  let skylightQuads = 0;
+  for (const sky of spec.skylights) {
+    if (!sky.round) continue;
+    const n = Math.min(shaftCfg.maxPerTile, 6);
+    const r = sky.round.r * shaftCfg.radiusRatio;
+    const half = r * Math.tan(Math.PI / n);
+    for (let i = 0; i < n; i++) {
+      const a = (i / n) * Math.PI * 2;
+      const cx = sky.round.x + Math.cos(a) * r;
+      const cz = sky.round.z + Math.sin(a) * r;
+      const tx = -Math.sin(a) * half;
+      const tz = Math.cos(a) * half;
+      quad(
+        cx - tx, 0, cz - tz,
+        cx + tx, 0, cz + tz,
+        cx + tx, spec.roofY, cz + tz,
+        cx - tx, spec.roofY, cz - tz,
+      );
+      skylightQuads++;
+    }
+  }
+
+  // ── 异向光柱符号：从不可能方向斜射下来的一束 ──
+  let symbolQuads = 0;
+  for (const anchor of spec.anchors) {
+    if (anchor.kind !== 'shaft') continue;
+    const dir = new THREE.Vector3(0.55, -1, 0.35).normalize();
+    const side = new THREE.Vector3(dir.z, 0, -dir.x).normalize();
+    const half = shaftCfg.symbolWidth / 2;
+    const length = shaftCfg.symbolLength;
+    const px = anchor.x;
+    const py = anchor.y;
+    const pz = anchor.z;
+    quad(
+      px - side.x * half, py, pz - side.z * half,
+      px + side.x * half, py, pz + side.z * half,
+      px + side.x * half + dir.x * length, py + dir.y * length, pz + side.z * half + dir.z * length,
+      px - side.x * half + dir.x * length, py + dir.y * length, pz - side.z * half + dir.z * length,
+    );
+    symbolQuads++;
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('aShaftUv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.setIndex(indices);
+  geometry.computeBoundingBox();
+  geometry.computeBoundingSphere();
+
+  const gain = { value: shaftCfg.opacity };
+  const fogDensity = { value: cfg.render.fogDensityDay as number };
+  const material = new THREE.ShaderMaterial({
+    name: 'LightShafts',
+    uniforms: {
+      uColor: { value: new THREE.Color(cfg.palette.skyWhite) },
+      uGain: gain,
+      uFogDensity: fogDensity,
+    },
+    vertexShader: VERTEX,
+    fragmentShader: FRAGMENT,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+  });
+
+  const mesh = new THREE.InstancedMesh(geometry, material, MAX_TILES);
+  mesh.name = 'light-shafts';
+  mesh.count = 0;
+  mesh.frustumCulled = true;
+  mesh.renderOrder = 2;
+  scene.add(mesh);
+
+  const offset = new THREE.Matrix4();
+
+  return {
+    gain,
+    counts: { skylight: skylightQuads, symbol: symbolQuads },
+    update(tiles: readonly TileRef[]): void {
+      let count = 0;
+      for (const tile of tiles) {
+        if (count >= MAX_TILES) break;
+        offset.makeTranslation(tile.tx * period, 0, tile.tz * period);
+        mesh.setMatrixAt(count++, offset);
+      }
+      mesh.count = count;
+      mesh.instanceMatrix.needsUpdate = true;
+      if (count > 0) mesh.computeBoundingSphere();
+
+      const fog = scene.fog as THREE.FogExp2 | null;
+      if (fog) fogDensity.value = fog.density;
+    },
+    dispose(): void {
+      scene.remove(mesh);
+      mesh.dispose();
+      geometry.dispose();
+      material.dispose();
+    },
+  };
 }

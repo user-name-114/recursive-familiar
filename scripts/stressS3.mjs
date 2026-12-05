@@ -88,7 +88,7 @@ try {
         programsStart,
         geometriesStart,
         geometriesEnd: info.memory.geometries,
-        tiles: rf.tileField.tiles,
+        tilesInField: rf.tileField.tiles,
         batchCount: rf.tileField.drawCalls,
       };
     },
@@ -103,7 +103,9 @@ try {
     noP95Spike: result.p95 <= result.p50 * spikeLimit,
   };
 
-  console.log(JSON.stringify({ renderer: gl.renderer, tiles, framesPerTile, ...result, checks }, null, 2));
+  console.log(
+    JSON.stringify({ renderer: gl.renderer, tilesFlown: tiles, framesPerTile, ...result, checks }, null, 2),
+  );
 
   for (const [name, ok] of Object.entries(checks)) {
     if (!ok) {

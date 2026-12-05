@@ -6,9 +6,12 @@ import { dreamConfig, layerBaseY, type DreamConfig } from '../core/dreamConfig';
  * 同 seed 同结果；**不 new 任何 Three.js 对象**，不起浏览器就能跑。
  * 几何（S3）、碰撞（S7）、光照烘焙（S4）全部从这一份数据来，绝不各自算坐标。
  *
+ * 形状不是只有矩形：中庭是圆的（圆形天窗 + 圆形底池 + 逐层扩大的环形退台），四角是阶梯状镂空，
+ * 泳池在矩形 / 条形 / 圆形之间变化，额外洞口也是圆的。mask 仍是格块（碰撞与洞口登记用），几何层再把格块修成圆。
+ *
  * 结构层的关键约束（SPEC §2.3）：
  * - 柱必须从地面贯通到屋面（层 L 的柱是层 L−1 柱的超集 → 只能全高）；
- * - 因此"无柱区"在每一层都必须非实心（要么水池、要么洞口），否则出现悬空板；
+ * - 水域不与柱格重叠；
  * - 每层至少一块水面，水面占周期面积 8~22%；
  * - 楼板在梯/爬梯处必须有洞，洞同时写进 mask（几何与碰撞共用）。
  */
@@ -39,9 +42,16 @@ export interface Box {
   z1: number;
 }
 
-export type PoolShape = 'rect' | 'strip';
+/** 圆形开口 / 圆形池：世界坐标（米）。 */
+export interface RoundSpec {
+  x: number;
+  z: number;
+  r: number;
+}
+
+export type PoolShape = 'rect' | 'strip' | 'circle';
 export type ConnectorKind = 'stair' | 'ladder';
-export type HoleReason = 'shaft' | 'extra' | 'connector';
+export type HoleReason = 'atrium' | 'void' | 'extra' | 'connector';
 export type AnchorKind =
   | 'plant'
   | 'ring'
@@ -99,19 +109,25 @@ export interface ConnectorSpec {
   landingTop: Box;
   /** 洞口 + 两端平台占用的格（锚点与额外洞口要避开）。 */
   occupied: CellRect[];
+  /** 与 occupied 一一对应的楼层。 */
+  occupiedLayers: number[];
 }
 
 export interface PoolSpec {
   id: number;
   layer: number;
   shape: PoolShape;
+  /** 包围格块（mask / 碰撞用）。 */
   cells: CellRect;
   bounds: PlanRect;
+  /** 圆形池的世界坐标；矩形 / 条形为 null。 */
+  round: RoundSpec | null;
   /** 池底 / 水面 / 池沿高度（m）。地面层为下沉池体，上层为架高池体。 */
   floorY: number;
   waterY: number;
   rimY: number;
   depth: number;
+  /** 水面面积（m²）：圆池取 πr²。 */
   area: number;
 }
 
@@ -119,6 +135,8 @@ export interface HoleSpec {
   layer: number;
   cells: CellRect;
   reason: HoleReason;
+  /** 圆形洞口的世界坐标；矩形洞口为 null。 */
+  round: RoundSpec | null;
 }
 
 export interface LampSpec {
@@ -136,6 +154,8 @@ export interface SkylightSpec {
   id: number;
   cells: CellRect;
   bounds: PlanRect;
+  round: RoundSpec | null;
+  area: number;
 }
 
 export interface AnchorSpec {
@@ -147,6 +167,30 @@ export interface AnchorSpec {
   x: number;
   y: number;
   z: number;
+}
+
+export interface BridgeSpec {
+  id: number;
+  layer: number;
+  axis: 'x' | 'z';
+  box: Box;
+}
+
+/** 沿中庭边缘的一圈连拱（拱脚柱 + 拱券），不是内部隔墙。 */
+export interface ArcadeSpec {
+  id: number;
+  layer: number;
+  x: number;
+  z: number;
+  r: number;
+  count: number;
+  pier: number;
+  thickness: number;
+  springY: number;
+  radius: number;
+  topY: number;
+  /** 留空的拱段（连桥穿过处）。 */
+  gaps: number[];
 }
 
 export interface ModuleSpec {
@@ -166,6 +210,8 @@ export interface ModuleSpec {
   holes: HoleSpec[];
   lamps: LampSpec[];
   skylights: SkylightSpec[];
+  bridges: BridgeSpec[];
+  arcades: ArcadeSpec[];
   anchors: AnchorSpec[];
   /** 结构层不生成任何内部竖直隔墙；此字段恒为空数组，仅供 validate 断言。 */
   walls: never[];
@@ -209,10 +255,16 @@ export function columnFootprint(column: ColumnSpec): PlanRect {
   return { x0: column.x - h, z0: column.z - h, x1: column.x + h, z1: column.z + h };
 }
 
-/** 支撑判据的度量：实心格 AABB 与柱截面 AABB 的水平最近距离。 */
-export function cellColumnGap(cx: number, cz: number, cell: number, column: ColumnSpec): number {
-  const cellRect: PlanRect = { x0: cx * cell, z0: cz * cell, x1: (cx + 1) * cell, z1: (cz + 1) * cell };
-  return planGap(cellRect, columnFootprint(column));
+/** 圆形是否完全落在它的包围格块内。 */
+export function roundFitsBlock(round: RoundSpec, rect: CellRect, cell: number): boolean {
+  const plan = rectToPlan(rect, cell);
+  const eps = 1e-6;
+  return (
+    round.x - round.r >= plan.x0 - eps &&
+    round.x + round.r <= plan.x1 + eps &&
+    round.z - round.r >= plan.z0 - eps &&
+    round.z + round.r <= plan.z1 + eps
+  );
 }
 
 // ───────────────────────── 确定性 hash ─────────────────────────
@@ -250,8 +302,29 @@ export function buildModule(seed: number, cfg: DreamConfig = dreamConfig): Modul
   const layerCount = w.layerCount;
   const roofY = layerBaseY(layerCount, cfg);
   const roofTopY = roofY + w.slabThickness;
-  const shaftBay = s.shaftBay;
-  const poolBay = s.poolBay;
+
+  const atrium = s.atrium;
+  const atriumRound = (layer: number): RoundSpec => ({
+    x: atrium.center.x,
+    z: atrium.center.z,
+    r: atrium.radii[layer - 1]!,
+  });
+  /** 以圆心为中心、偶数格的包围格块（圆必须完全落在格块内）。 */
+  const blockAround = (round: RoundSpec): CellRect => {
+    const half = Math.ceil(round.r / cell);
+    const size = half * 2;
+    const c = Math.round(round.x / cell);
+    const d = Math.round(round.z / cell);
+    return { cx0: c - size / 2, cz0: d - size / 2, cx1: c + size / 2, cz1: d + size / 2 };
+  };
+  /** 矩形（格）是否完全避开某一层的中庭拱圈（拱脚必须站在实心板上）。 */
+  const clearOfArcade = (layer: number, rect: CellRect): boolean => {
+    if (layer < 1 || layer >= layerCount) return true;
+    const R = atrium.radii[layer - 1]! + atrium.arcade.inset + 1.5;
+    const dx = Math.max(rect.cx0 * cell - atrium.center.x, 0, atrium.center.x - rect.cx1 * cell);
+    const dz = Math.max(rect.cz0 * cell - atrium.center.z, 0, atrium.center.z - rect.cz1 * cell);
+    return Math.hypot(dx, dz) > R;
+  };
 
   // ── 1. 层 ──
   const layers: LayerSpec[] = [];
@@ -270,14 +343,14 @@ export function buildModule(seed: number, cfg: DreamConfig = dreamConfig): Modul
 
   const holes: HoleSpec[] = [];
 
-  const carve = (layer: number, rect: CellRect, reason: HoleReason): void => {
+  const carve = (layer: number, rect: CellRect, reason: HoleReason, round: RoundSpec | null = null): void => {
     const mask = layers[layer]!.slabMask;
     for (let cz = rect.cz0; cz < rect.cz1; cz++) {
       for (let cx = rect.cx0; cx < rect.cx1; cx++) {
         mask[cellIndex(cx, cz, cells)] = 0;
       }
     }
-    holes.push({ layer, cells: rect, reason });
+    holes.push({ layer, cells: rect, reason, round });
   };
 
   const isSolid = (layer: number, cx: number, cz: number): boolean => {
@@ -294,11 +367,84 @@ export function buildModule(seed: number, cfg: DreamConfig = dreamConfig): Modul
     return true;
   };
 
-  /** 该层的水域格：泳池湾每层都是水池；竖井湾只在地面层是水池。 */
-  const isPoolCell = (layer: number, cx: number, cz: number): boolean => {
-    if (inRect(poolBay, cx, cz)) return true;
-    return layer === 0 && inRect(shaftBay, cx, cz);
+  // ── 2. 泳池（先于连接与洞口生成：它们要避开水域） ──
+  const pools: PoolSpec[] = [];
+
+  const addPool = (
+    layer: number,
+    rect: CellRect,
+    round: RoundSpec | null,
+    depth: number,
+    raised: boolean,
+  ): void => {
+    const baseY = layers[layer]!.baseY;
+    const bounds = rectToPlan(rect, cell);
+    const width = bounds.x1 - bounds.x0;
+    const depthZ = bounds.z1 - bounds.z0;
+    const aspect = Math.max(width, depthZ) / Math.min(width, depthZ);
+
+    pools.push({
+      id: pools.length,
+      layer,
+      shape: round ? 'circle' : aspect >= 4 ? 'strip' : 'rect',
+      cells: rect,
+      bounds,
+      round,
+      floorY: raised ? baseY + s.raisedPool.floor : baseY - depth,
+      waterY: raised ? baseY + s.raisedPool.water : baseY + w.groundPool.waterOffset,
+      rimY: raised ? baseY + s.raisedPool.rim : baseY,
+      depth: raised ? s.raisedPool.water - s.raisedPool.floor : depth,
+      area: round ? Math.PI * round.r * round.r : width * depthZ,
+    });
   };
+
+  const pickDepth = (salt: number): number => {
+    const range = s.groundPoolDepth;
+    const t = hash01(seed, 909, salt, 0);
+    return Math.round((range[0]! + (range[1]! - range[0]!) * t) * 10) / 10;
+  };
+
+  // 地面层：中庭底池（圆）+ 24×16 m 大池 + 一个圆池
+  {
+    const bottom: RoundSpec = { x: atrium.center.x, z: atrium.center.z, r: atrium.groundPoolRadius };
+    addPool(0, blockAround(bottom), bottom, pickDepth(1), false);
+
+    const bigX = Math.round(w.groundPool.width / cell);
+    const bigZ = Math.round(w.groundPool.depth / cell);
+    addPool(0, { cx0: 2, cz0: 22, cx1: 2 + bigX, cz1: 22 + bigZ }, null, w.groundPool.waterDepth, false);
+
+    const side: RoundSpec = { x: 100, z: 20, r: 11.5 };
+    addPool(0, blockAround(side), side, pickDepth(2), false);
+  }
+
+  // 上层：四条边各一个池（三条矩形 + 一个圆池），圆池所在的那条边逐层轮换
+  {
+    const rects: CellRect[] = [
+      { cx0: 12, cz0: 2, cx1: 20, cz1: 6 },
+      { cx0: 26, cz0: 12, cx1: 30, cz1: 20 },
+      { cx0: 12, cz0: 26, cx1: 20, cz1: 30 },
+      { cx0: 2, cz0: 12, cx1: 6, cz1: 20 },
+    ];
+    const rounds: RoundSpec[] = [
+      { x: 64, z: 20, r: 8 },
+      { x: 108, z: 64, r: 8 },
+      { x: 64, z: 108, r: 8 },
+      { x: 20, z: 64, r: 8 },
+    ];
+    for (let layer = 1; layer < layerCount; layer++) {
+      const roundSide = (hash32(seed, 1010, layer, 0) + layer) % 4;
+      for (let side = 0; side < 4; side++) {
+        if (side === roundSide) {
+          addPool(layer, blockAround(rounds[side]!), rounds[side]!, 0, true);
+        } else {
+          addPool(layer, rects[side]!, null, 0, true);
+        }
+      }
+    }
+  }
+  /** 该层的水域格（由已生成的池子决定）。 */
+  const isPoolCell = (layer: number, cx: number, cz: number): boolean =>
+    pools.some((pool) => pool.layer === layer && inRect(pool.cells, cx, cz));
 
   const poolCellNear = (layer: number, rect: CellRect, margin: number): boolean => {
     const e = expandRect(rect, margin);
@@ -311,12 +457,60 @@ export function buildModule(seed: number, cfg: DreamConfig = dreamConfig): Modul
     return false;
   };
 
-  // ── 2. 通天竖井：1~5 层在 shaftBay 开洞 ──
-  for (let layer = 1; layer < layerCount; layer++) carve(layer, shaftBay, 'shaft');
+  // ── 3. 通高中庭（圆，逐层扩大）+ 四角阶梯状镂空 ──
+  for (let layer = 1; layer < layerCount; layer++) {
+    const round = atriumRound(layer);
+    carve(layer, blockAround(round), 'atrium', round);
+  }
 
-  // ── 3. 连接（梯段 / 爬梯），连接 layer 与 layer+1 ──
+  {
+    const cv = s.cornerVoid;
+    for (let layer = 1; layer < layerCount; layer++) {
+      const half = cv.half[layer - 1]!;
+      const R = atrium.radii[layer - 1]!;
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          const vcx = cells / 2 + sx * cv.offset;
+          const vcz = cells / 2 + sz * cv.offset;
+          // 约三分之一的角留一条贯穿空洞的实心条（连桥）
+          const bridge = hash32(seed, 717, layer, (sx + 1) * 2 + (sz + 1)) % 3 === 0;
+          for (let dz = -half; dz <= half; dz++) {
+            const cz = vcz + dz;
+            let runStart = Number.NaN;
+            for (let dx = -half; dx <= half + 1; dx++) {
+              const cx = vcx + dx;
+              let cut = dx <= half && Math.abs(dx) + Math.abs(dz) <= half + cv.step;
+              if (bridge && dx === 0) cut = false;
+              if (cx < cv.border || cz < cv.border || cx >= cells - cv.border || cz >= cells - cv.border) cut = false;
+              if (cut) {
+                const px = (cx + 0.5) * cell;
+                const pz = (cz + 0.5) * cell;
+                if (Math.hypot(px - atrium.center.x, pz - atrium.center.z) < R + cv.atriumMargin) cut = false;
+              }
+              if (cut) {
+                const here: CellRect = { cx0: cx, cz0: cz, cx1: cx + 1, cz1: cz + 1 };
+                if (isPoolCell(layer, cx, cz) || poolCellNear(layer, here, 1)) cut = false;
+              }
+              if (cut && isSolid(layer, cx, cz)) {
+                if (Number.isNaN(runStart)) runStart = dx;
+              } else if (!Number.isNaN(runStart)) {
+                carve(layer, { cx0: vcx + runStart, cz0: cz, cx1: cx, cz1: cz + 1 }, 'void');
+                runStart = Number.NaN;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  // ── 4. 连接（梯段 / 爬梯），连接 layer 与 layer+1 ──
   const connectors: ConnectorSpec[] = [];
   const occupied: CellRect[] = [];
+  const occupiedLayers: number[] = [];
+  const occupy = (layer: number, rect: CellRect): void => {
+    occupied.push(rect);
+    occupiedLayers.push(layer);
+  };
 
   const canOccupy = (rects: CellRect[], margin: number): boolean =>
     rects.every((r) => !occupied.some((o) => rectsOverlap(o, expandRect(r, margin))));
@@ -329,6 +523,7 @@ export function buildModule(seed: number, cfg: DreamConfig = dreamConfig): Modul
     if (upper >= layerCount) return false;
 
     if (!rectSolid(layer, hole) || !rectSolid(layer, bottomCell)) return false;
+    if (!clearOfArcade(upper, hole)) return false;
     if (!rectSolid(upper, hole) || !rectSolid(upper, topCell)) return false;
     // 连接与水域保持 ≥1 格（4 m）间距：平台贴到池沿上不算"被挡住"，但也不该发生
     if (poolCellNear(upper, hole, 1)) return false;
@@ -353,8 +548,11 @@ export function buildModule(seed: number, cfg: DreamConfig = dreamConfig): Modul
       landingBottom: { x0: x0 - s.landing, y0, z0, x1: x0, y1: y0, z1 },
       landingTop: { x0: x1, y0: y1, z0, x1: x1 + s.landing, y1, z1 },
       occupied: [hole, bottomCell, topCell],
+      occupiedLayers: [upper, layer, upper],
     });
-    occupied.push(hole, bottomCell, topCell);
+    occupy(upper, hole);
+    occupy(layer, bottomCell);
+    occupy(upper, topCell);
     return true;
   };
 
@@ -366,6 +564,7 @@ export function buildModule(seed: number, cfg: DreamConfig = dreamConfig): Modul
 
     if (!rectSolid(layer, hole)) return false;
     if (!rectSolid(upper, hole) || !rectSolid(upper, topCell)) return false;
+    if (!clearOfArcade(upper, hole)) return false;
     if (poolCellNear(upper, hole, 1)) return false;
     if (poolCellNear(layer, hole, 1)) return false;
     if (poolCellNear(upper, topCell, 1)) return false;
@@ -386,8 +585,10 @@ export function buildModule(seed: number, cfg: DreamConfig = dreamConfig): Modul
       landingBottom: { x0: x0 + 1, y0, z0, x1: x0 + 1 + s.landing, y1: y0, z1: z0 + 1 },
       landingTop: { x0: x0 - s.landing, y0: y1, z0, x1: x0, y1, z1: z0 + 1 },
       occupied: [hole, topCell],
+      occupiedLayers: [upper, upper],
     });
-    occupied.push(hole, topCell);
+    occupy(upper, hole);
+    occupy(upper, topCell);
     return true;
   };
 
@@ -415,24 +616,30 @@ export function buildModule(seed: number, cfg: DreamConfig = dreamConfig): Modul
     }
   }
 
-  // "通向自身的楼梯"：与普通梯段同样的不变量，只是几何上闭合成环
+  // "通向自身的楼梯"：与普通梯段同样的不变量，只是几何上闭合成环。
+  // 在全部楼层里按 hash 顺序找，直到排上 s.selfLoopStairs 条。
   {
-    const loopLayer = hash32(seed, 303, 0, 0) % (layerCount - 1);
-    const candidates: { k: number; l: number }[] = [];
-    for (let k = 1; k <= 14; k++) {
-      for (let l = 0; l < 16; l++) candidates.push({ k, l });
-    }
-    const ordered = byHash(candidates, (c) => hash32(seed, 404, loopLayer, c.k * 16 + c.l));
+    const layerOrder = byHash(
+      Array.from({ length: layerCount - 1 }, (_, i) => i),
+      (layer) => hash32(seed, 303, layer, 0),
+    );
     let placed = 0;
-    for (const c of ordered) {
+    for (const loopLayer of layerOrder) {
       if (placed >= s.selfLoopStairs) break;
-      if (tryPlaceStair(loopLayer, c.k, c.l, true)) placed++;
+      const candidates: { k: number; l: number }[] = [];
+      for (let k = 1; k <= 14; k++) {
+        for (let l = 0; l < 16; l++) candidates.push({ k, l });
+      }
+      const ordered = byHash(candidates, (c) => hash32(seed, 404, loopLayer, c.k * 16 + c.l));
+      for (const c of ordered) {
+        if (placed >= s.selfLoopStairs) break;
+        if (tryPlaceStair(loopLayer, c.k, c.l, true)) placed++;
+      }
     }
   }
-
   for (const connector of connectors) carve(connector.layer + 1, connector.hole, 'connector');
 
-  // ── 4. 额外洞口（每层若干，避开水域与连接净空） ──
+  // ── 5. 额外洞口（圆形，避开水域与连接净空） ──
   const size = s.extraHoleCells;
   for (let layer = 1; layer < layerCount; layer++) {
     const candidates: CellRect[] = [];
@@ -446,11 +653,93 @@ export function buildModule(seed: number, cfg: DreamConfig = dreamConfig): Modul
     for (const rect of ordered) {
       if (placed >= s.extraHolesPerLayer) break;
       if (!rectSolid(layer, rect)) continue;
+      if (!clearOfArcade(layer, rect)) continue;
       if (poolCellNear(layer, rect, 1)) continue;
       if (!canOccupy([rect], 1)) continue;
       if (holes.some((h) => h.layer === layer && rectsOverlap(h.cells, expandRect(rect, 1)))) continue;
-      carve(layer, rect, 'extra');
+      carve(layer, rect, 'extra', {
+        x: ((rect.cx0 + rect.cx1) / 2) * cell,
+        z: ((rect.cz0 + rect.cz1) / 2) * cell,
+        r: s.extraHoleRadius,
+      });
       placed++;
+    }
+  }
+
+  // ── 5b. 跨中庭连桥 ──
+  const bridges: BridgeSpec[] = [];
+  {
+    const ab = s.atriumBridge;
+    for (const layer of ab.layers) {
+      if (layer < 1 || layer >= layerCount) continue;
+      const R = atrium.radii[layer - 1]!;
+      const off = Math.round(R / 3 / cell) * cell;
+      const alongX = layer % 2 === 0;
+      const half = Math.sqrt(Math.max(0, R * R - off * off)) + 2;
+      const baseY = layers[layer]!.baseY;
+      const box: Box = alongX
+        ? {
+            x0: atrium.center.x - half,
+            x1: atrium.center.x + half,
+            z0: atrium.center.z + off - ab.width / 2,
+            z1: atrium.center.z + off + ab.width / 2,
+            y0: baseY - w.slabThickness,
+            y1: baseY,
+          }
+        : {
+            x0: atrium.center.x + off - ab.width / 2,
+            x1: atrium.center.x + off + ab.width / 2,
+            z0: atrium.center.z - half,
+            z1: atrium.center.z + half,
+            y0: baseY - w.slabThickness,
+            y1: baseY,
+          };
+      bridges.push({ id: bridges.length, layer, axis: alongX ? 'x' : 'z', box });
+    }
+  }
+
+  // ── 5c. 沿中庭边缘的连拱 ──
+  const arcades: ArcadeSpec[] = [];
+  if (atrium.arcade.enabled) {
+    const a = atrium.arcade;
+    for (let layer = 1; layer < layerCount; layer++) {
+      const R = atrium.radii[layer - 1]!;
+      const r = R + a.inset;
+      const count = Math.max(8, Math.round((2 * Math.PI * r) / a.chord));
+      const chord = 2 * r * Math.sin(Math.PI / count);
+      const clear = layers[layer]!.clear;
+      const springY = layers[layer]!.baseY + clear * a.springRatio;
+      const radius = Math.min(chord / 2, clear * a.archRatio);
+      const topY = springY + radius + a.topBand;
+      const gaps: number[] = [];
+      for (let i = 0; i < count; i++) {
+        const am = ((i + 0.5) / count) * Math.PI * 2;
+        const px = atrium.center.x + Math.cos(am) * r;
+        const pz = atrium.center.z + Math.sin(am) * r;
+        const pad = a.pier + 1.5;
+        for (const bridge of bridges) {
+          if (bridge.layer !== layer) continue;
+          const b = bridge.box;
+          if (px > b.x0 - pad && px < b.x1 + pad && pz > b.z0 - pad && pz < b.z1 + pad) {
+            gaps.push(i);
+            break;
+          }
+        }
+      }
+      arcades.push({
+        id: arcades.length,
+        layer,
+        x: atrium.center.x,
+        z: atrium.center.z,
+        r,
+        count,
+        pier: a.pier,
+        thickness: a.thickness,
+        springY,
+        radius,
+        topY,
+        gaps,
+      });
     }
   }
 
@@ -461,13 +750,13 @@ export function buildModule(seed: number, cfg: DreamConfig = dreamConfig): Modul
     layer.solidRatio = solid / (cells * cells);
   }
 
-  // ── 5. 柱：8 m 网格，全高贯通；两个湾内无柱 ──
+  // ── 6. 柱：8 m 网格，全高贯通；竖井与所有水域格块内无柱 ──
   let columns: ColumnSpec[] = [];
   const gridCount = Math.floor(period / w.columnGrid);
   for (let bx = 0; bx < gridCount; bx++) {
     for (let bz = 0; bz < gridCount; bz++) {
       const block: CellRect = { cx0: 2 * bx, cz0: 2 * bz, cx1: 2 * bx + 2, cz1: 2 * bz + 2 };
-      if (rectsOverlap(block, shaftBay) || rectsOverlap(block, poolBay)) continue;
+      if (pools.some((pool) => rectsOverlap(block, pool.cells))) continue;
       const sizeIndex = hash32(seed, 606, bx, bz) % s.columnSizes.length;
       columns.push({
         id: columns.length,
@@ -495,99 +784,25 @@ export function buildModule(seed: number, cfg: DreamConfig = dreamConfig): Modul
     });
   }
 
-  // ── 6. 泳池 ──
-  const pools: PoolSpec[] = [];
-
-  const addPool = (layer: number, rect: CellRect, depth: number, raised: boolean): void => {
-    const baseY = layers[layer]!.baseY;
-    const bounds = rectToPlan(rect, cell);
-    const width = bounds.x1 - bounds.x0;
-    const depthZ = bounds.z1 - bounds.z0;
-    const aspect = Math.max(width, depthZ) / Math.min(width, depthZ);
-
-    pools.push({
-      id: pools.length,
-      layer,
-      shape: aspect >= 4 ? 'strip' : 'rect',
-      cells: rect,
-      bounds,
-      floorY: raised ? baseY + s.raisedPool.floor : baseY - depth,
-      waterY: raised ? baseY + s.raisedPool.water : baseY + w.groundPool.waterOffset,
-      rimY: raised ? baseY + s.raisedPool.rim : baseY,
-      depth: raised ? s.raisedPool.water - s.raisedPool.floor : depth,
-      area: rectArea(rect, cell),
-    });
-  };
-
-  const splitEvenly = (rect: CellRect, axis: 'x' | 'z', parts: number): CellRect[] => {
-    const span = axis === 'x' ? rect.cx1 - rect.cx0 : rect.cz1 - rect.cz0;
-    if (span % parts !== 0) return [rect];
-    const step = span / parts;
-    const out: CellRect[] = [];
-    for (let i = 0; i < parts; i++) {
-      out.push(
-        axis === 'x'
-          ? { cx0: rect.cx0 + i * step, cz0: rect.cz0, cx1: rect.cx0 + (i + 1) * step, cz1: rect.cz1 }
-          : { cx0: rect.cx0, cz0: rect.cz0 + i * step, cx1: rect.cx1, cz1: rect.cz0 + (i + 1) * step },
-      );
-    }
-    return out;
-  };
-
-  // 地面层：竖井湾铺满水池，其中一块是 24×16 m 的大池
-  {
-    const bigX = Math.round(w.groundPool.width / cell);
-    const bigZ = Math.round(w.groundPool.depth / cell);
-    const big: CellRect = {
-      cx0: shaftBay.cx0,
-      cz0: shaftBay.cz0,
-      cx1: shaftBay.cx0 + bigX,
-      cz1: shaftBay.cz0 + bigZ,
-    };
-    const rest: CellRect = { cx0: big.cx1, cz0: shaftBay.cz0, cx1: shaftBay.cx1, cz1: big.cz1 };
-    const strip: CellRect = { cx0: shaftBay.cx0, cz0: big.cz1, cx1: shaftBay.cx1, cz1: shaftBay.cz1 };
-    const depthRange = s.groundPoolDepth;
-    const pickDepth = (salt: number): number => {
-      const t = hash01(seed, 909, salt, 0);
-      return Math.round((depthRange[0]! + (depthRange[1]! - depthRange[0]!) * t) * 10) / 10;
-    };
-    addPool(0, big, w.groundPool.waterDepth, false);
-    addPool(0, rest, pickDepth(1), false);
-    addPool(0, strip, pickDepth(2), false);
-    addPool(0, poolBay, pickDepth(3), false);
-  }
-
-  // 上层：泳池湾每层换一种切法（必须正好铺满，池体才能坐在整块实心板上）
-  {
-    const splits: { axis: 'x' | 'z'; parts: number }[] = [
-      { axis: 'x', parts: 2 },
-      { axis: 'x', parts: 3 },
-      { axis: 'z', parts: 2 },
-      { axis: 'z', parts: 4 },
-      { axis: 'x', parts: 4 },
-    ];
-    for (let layer = 1; layer < layerCount; layer++) {
-      const pick = (hash32(seed, 1010, layer, 0) + layer) % splits.length;
-      const split = splits[pick]!;
-      for (const rect of splitEvenly(poolBay, split.axis, split.parts)) addPool(layer, rect, 0, true);
-    }
-  }
-
-  // ── 7. 天窗：竖井湾正上方全部为条形天窗（4×32 m） ──
-  // 必须先于顶灯生成：顶层的天花就是屋面，灯要知道屋面哪里是洞。
+  // ── 7. 天窗：中庭正上方的圆形天窗（必须先于顶灯生成：顶层的天花就是屋面） ──
   const roofMask = new Uint8Array(cells * cells).fill(1);
   const skylights: SkylightSpec[] = [];
   {
-    const half = Math.round(w.skylight.length / cell);
-    for (let cz = shaftBay.cz0; cz < shaftBay.cz1; cz++) {
-      for (let x = shaftBay.cx0; x + half <= shaftBay.cx1; x += half) {
-        const rect: CellRect = { cx0: x, cz0: cz, cx1: x + half, cz1: cz + 1 };
-        for (let cx = rect.cx0; cx < rect.cx1; cx++) roofMask[cellIndex(cx, cz, cells)] = 0;
-        skylights.push({ id: skylights.length, cells: rect, bounds: rectToPlan(rect, cell) });
+    const round: RoundSpec = { x: atrium.center.x, z: atrium.center.z, r: atrium.skylightRadius };
+    const skyCells = blockAround(round);
+    for (let cz = skyCells.cz0; cz < skyCells.cz1; cz++) {
+      for (let cx = skyCells.cx0; cx < skyCells.cx1; cx++) {
+        roofMask[cellIndex(cx, cz, cells)] = 0;
       }
     }
+    skylights.push({
+      id: 0,
+      cells: skyCells,
+      bounds: rectToPlan(skyCells, cell),
+      round,
+      area: Math.PI * round.r * round.r,
+    });
   }
-
   // ── 8. 顶灯：8 m 网格的格心，挂在上一层楼板底 / 屋面板底 ──
   const lamps: LampSpec[] = [];
   const ceilingMaskOf = (layer: number): Uint8Array =>
@@ -644,7 +859,7 @@ export function buildModule(seed: number, cfg: DreamConfig = dreamConfig): Modul
       for (let cz = 0; cz < cells; cz++) {
         for (let cx = 0; cx < cells; cx++) {
           if (!isSolid(layer, cx, cz)) continue;
-          if (inRect(shaftBay, cx, cz)) continue;
+          if (ceiling[cellIndex(cx, cz, cells)] !== 1) continue;
           const px = (cx + 0.5) * cell;
           const pz = (cz + 0.5) * cell;
           let nearest = Infinity;
@@ -693,11 +908,14 @@ export function buildModule(seed: number, cfg: DreamConfig = dreamConfig): Modul
     if (isPoolCell(layer, cx, cz)) return false;
     if (usedCells.has(key(layer, cx, cz))) return false;
     const here: CellRect = { cx0: cx, cz0: cz, cx1: cx + 1, cz1: cz + 1 };
-    if (occupied.some((o) => rectsOverlap(o, here))) return false;
+    if (occupied.some((o, i) => occupiedLayers[i] === layer && rectsOverlap(o, here))) return false;
     return true;
   };
 
-  const freeCells = (layer: number, filter?: (cx: number, cz: number) => boolean): { cx: number; cz: number }[] => {
+  const freeCells = (
+    layer: number,
+    filter?: (cx: number, cz: number) => boolean,
+  ): { cx: number; cz: number }[] => {
     const out: { cx: number; cz: number }[] = [];
     for (let cz = 0; cz < cells; cz++) {
       for (let cx = 0; cx < cells; cx++) {
@@ -723,22 +941,36 @@ export function buildModule(seed: number, cfg: DreamConfig = dreamConfig): Modul
     });
   };
 
-  // 盆栽：每层若干实心板格
+  // 盆栽：优先落在中庭退台的环带上（栏杆边），不够再补到任意实心板格
   for (let layer = 0; layer < layerCount; layer++) {
-    const picks = freeCells(layer).slice(0, s.plantsPerLayer);
-    for (const c of picks) addAnchor(layer, c.cx, c.cz, 'plant', layers[layer]!.baseY);
+    const R = layer === 0 ? atrium.groundPoolRadius : atrium.radii[layer - 1]!;
+    const ring = (cx: number, cz: number): boolean => {
+      const d = Math.hypot((cx + 0.5) * cell - atrium.center.x, (cz + 0.5) * cell - atrium.center.z);
+      return d >= R + 3 && d <= R + 18;
+    };
+    const picks = [...freeCells(layer, ring), ...freeCells(layer)].slice(0, s.plantsPerLayer);
+    const seen = new Set<string>();
+    for (const c of picks) {
+      if (seen.has(key(layer, c.cx, c.cz))) continue;
+      seen.add(key(layer, c.cx, c.cz));
+      addAnchor(layer, c.cx, c.cz, 'plant', layers[layer]!.baseY);
+    }
   }
-
-  // 泳圈与橡皮鸭：落在水面格
+  // 泳圈与橡皮鸭：落在水面格（圆池要落在圆内）
   for (const pool of pools) {
-    // 格心距池沿至少 2 m，窄条池（只有 2 格宽）也放得下
     const inner: { cx: number; cz: number }[] = [];
     for (let cz = pool.cells.cz0; cz < pool.cells.cz1; cz++) {
-      for (let cx = pool.cells.cx0; cx < pool.cells.cx1; cx++) inner.push({ cx, cz });
+      for (let cx = pool.cells.cx0; cx < pool.cells.cx1; cx++) {
+        if (pool.round) {
+          const px = (cx + 0.5) * cell;
+          const pz = (cz + 0.5) * cell;
+          if (Math.hypot(px - pool.round.x, pz - pool.round.z) > pool.round.r - 1.5) continue;
+        }
+        inner.push({ cx, cz });
+      }
     }
     const ordered = byHash(inner, (c) => hash32(seed, 1313, pool.id, c.cx * 32 + c.cz));
-    const rings = ordered.slice(0, s.ringsPerPool);
-    for (const c of rings) {
+    for (const c of ordered.slice(0, s.ringsPerPool)) {
       usedCells.add(key(pool.layer, c.cx, c.cz));
       anchors.push({
         id: anchors.length,
@@ -751,8 +983,7 @@ export function buildModule(seed: number, cfg: DreamConfig = dreamConfig): Modul
         z: (c.cz + 0.5) * cell,
       });
     }
-    const ducks = ordered.slice(s.ringsPerPool, s.ringsPerPool + s.ducksPerPool);
-    for (const c of ducks) {
+    for (const c of ordered.slice(s.ringsPerPool, s.ringsPerPool + s.ducksPerPool)) {
       usedCells.add(key(pool.layer, c.cx, c.cz));
       anchors.push({
         id: anchors.length,
@@ -797,11 +1028,17 @@ export function buildModule(seed: number, cfg: DreamConfig = dreamConfig): Modul
     for (let layer = 0; layer < layerCount; layer++) {
       const filter = plan.edge
         ? (cx: number, cz: number): boolean =>
-            !isSolid(layer, cx - 1, cz) || !isSolid(layer, cx + 1, cz) || !isSolid(layer, cx, cz - 1) || !isSolid(layer, cx, cz + 1)
+            !isSolid(layer, cx - 1, cz) ||
+            !isSolid(layer, cx + 1, cz) ||
+            !isSolid(layer, cx, cz - 1) ||
+            !isSolid(layer, cx, cz + 1)
         : undefined;
       candidates.push(...freeCells(layer, filter).slice(0, 6).map((c) => ({ layer, ...c })));
     }
-    const ordered = byHash(candidates, (c) => hash32(seed, 1616 + plan.kind.length, c.layer, c.cx * 32 + c.cz));
+    const ordered = byHash(
+      candidates,
+      (c) => hash32(seed, 1616 + plan.kind.length, c.layer, c.cx * 32 + c.cz),
+    );
     for (const c of ordered.slice(0, plan.count)) {
       const y = plan.hanging ? ceilingYOf(c.layer) - 0.6 : layers[c.layer]!.baseY;
       addAnchor(c.layer, c.cx, c.cz, plan.kind, y);
@@ -823,6 +1060,8 @@ export function buildModule(seed: number, cfg: DreamConfig = dreamConfig): Modul
     holes,
     lamps,
     skylights,
+    bridges,
+    arcades,
     anchors,
     walls: [],
   };

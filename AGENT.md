@@ -96,7 +96,7 @@ dump 当前帧参数（`seed / tile / t / L / T`）。
 src/main.ts                 只做装配，不写业务逻辑
 src/core/                   Engine / Loop / State / Quality / dreamConfig / verify
 src/world/                  moduleSpec / validate / lightBake / variant / tileField / builders /
-                            materials / envProbe / water / props
+                            materials / envProbe / water / luminaires / props
 src/shaders/                dreamDiffusion.frag.glsl / water.frag.glsl / caustics.frag.glsl
 src/fx/                     pipeline / DreamDiffusionPass / lightShafts / lightRig / torchCone
 src/ui/panel.ts             §3.5 照明面板（DOM，只做输入与显示）

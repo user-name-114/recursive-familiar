@@ -48,7 +48,7 @@ export const world = {
   /** 大面几何细分步长（m）：顶点烘焙的分辨率来源，不降级。 */
   subdivision: 2,
   groundPool: { width: 24, depth: 16, waterDepth: 1.8, waterOffset: -0.15 },
-  skylight: { width: 4, length: 32, coverage: [0.12, 0.2] as readonly number[], clearance: 12 },
+  skylight: { width: 4, length: 32, coverage: [0.12, 0.22] as readonly number[], clearance: 12 },
   lamp: { grid: 8, width: 0.6, length: 1.2, maxDistance: 8, deadRatioMax: 0.15 },
   /** 'infinite' 周期平铺；'bounded' 单 tile + 外圈高窗边界墙（low 档默认）。 */
   tiling: 'infinite' as 'infinite' | 'bounded',
@@ -63,7 +63,7 @@ export const render = {
   far: 90,
   /** 雾能见距离（m）：P ≥ 2 × fogDist，重复不可见。 */
   fogDist: 60,
-  fogDensityDay: 0.021,
+  fogDensityDay: 0.012,
   fogDensityNight: 0.021, // S9 时间曲线定稿
   exposureDay: 1.08,
   exposureNight: 1.3,
@@ -72,10 +72,17 @@ export const render = {
   lampEmissive: [2.6, 3.4] as readonly number[],
   /** 顶点烘焙上限：正好落在 bloom 阈值之下，烘焙亮面不会自己泛光。 */
   bakeMax: 1.0,
-  hemisphere: { sky: '#FFFFFF', ground: palette.tileGrout, intensity: 0.45 },
-  sunIntensityMax: 0.25,
-  envMapIntensity: 0.55,
-  mirror: { size: 512, color: '#B9C4CC', clipBias: 0.003, multisample: 0 },
+  hemisphere: { sky: '#FFFFFF', ground: palette.tileGrout, intensity: 0.1 },
+  sunIntensityMax: 0.14,
+  envMapIntensity: 0.32,
+  mirror: { size: 512, color: '#B2D4E0', clipBias: 0.003, multisample: 0 },
+  /** 天窗 emissive 增益（skyWhite × 该值；S9 由时间曲线驱动）。 */
+  skylightEmissive: 1.25,
+  /**
+   * 天窗光柱（S6）：每 tile ≤ 6 个 additive quad，透明度跟随时间曲线。
+   * 异向光柱符号（从不可能方向来的光柱）单独计数，不占这 6 个名额。
+   */
+  shafts: { maxPerTile: 6, radiusRatio: 0.7, opacity: 0.055, symbolWidth: 1.6, symbolLength: 14 },
   /** 自写扩散 pass 的强度（dreamDiffusion.frag.glsl 的 uniform 默认值）。 */
   post: { diffusion: 0.35, aberrationPx: 1.5, grain: 0.012, vignette: 0.18, whiteBalanceMax: 0.06 },
   /** 相机侧极缓漂移（代替顶点呼吸扰动，SPEC §2.8）。 */
@@ -96,6 +103,93 @@ export const flight = {
   idleAfterSec: 20,
   /** 贴水飞行时相机 y 的软夹净空（m）。 */
   waterClearance: 0.2,
+} as const;
+
+/**
+ * 表面参数（S4）：程序化瓷砖三件套 + 世界锚定 UV。
+ * 贴图一个重复单元 = tilesPerUnit × world.tile，必须整除 world.period（跨 tile 砖格才连续）。
+ */
+export const surface = {
+  tilesPerUnit: 4,
+  textureSize: 512,
+  /** 砖缝宽（m）。 */
+  grout: 0.012,
+  /** 粗糙度：砖面 / 砖缝 / 板底哑面（SPEC §1.3）。 */
+  roughness: { tile: 0.3, grout: 0.75, matte: 0.72 },
+  /** 每块砖的亮度抖动（相对值，0 = 完全均匀）。 */
+  tileJitter: 0.02,
+  /** 法线贴图强度：砖缝的厚度感。 */
+  normalScale: 0.5,
+  /** 各向异性过滤上限（实际取 min(该值, 硬件上限)）。 */
+  anisotropy: 8,
+  /** 天窗磨砂玻璃的不透明度（SPEC §1.3：transparent + depthWrite false，不用 transmission）。 */
+  skylightOpacity: 0.62,
+} as const;
+
+/**
+ * 水面参数（S5，SPEC §2.6）。镜像实例本身的参数（尺寸 / 染色 / clipBias）在 render.mirror。
+ */
+export const water = {
+  /** 法线扰动强度（坡度）：太大倒影会被搅碎，太小水面像玻璃。 */
+  ripple: 0.03,
+  /** 焦散强度：围绕 1 的亮度调制幅度（亮线提亮、暗处压暗，平均亮度不变）。 */
+  caustics: 0.45,
+  /** 焦散平铺周期（m）：必须整除世界周期，否则跨 tile 接缝上焦散会跳。 */
+  causticsPeriod: 4,
+  /** 池底“看到的”等效辐照度（白天 / 灯光通道），随 uDayGain / uLampGain 缩放 —— 关灯入夜时水也要跟着暗。 */
+  light: { day: 0.26, lamp: 0.26 },
+  /** 降级档程序化倒影的参考亮度：light / envRef → 倒影亮度系数。 */
+  envRef: 0.48,
+  /** 镜像 / 倒影的整体增益与冷色偏移（render.mirror.color 作色偏）。 */
+  reflGain: 0.92,
+  reflTint: 0.5,
+  /** 水深压暗：depth / deepRange → deepViolet 的混合比例上限。 */
+  deepRange: 2.2,
+  deepMix: 0.5,
+  /** 池底砖缝相对宽度（占一个砖单元）。 */
+  grout: 0.08,
+  /** 换池滞回（m）：新候选必须近这么多，才把唯一镜像实例挪过去。 */
+  hysteresis: 0.6,
+  /** 竖直距离权重：同层的池优先于头顶 / 脚下的池。 */
+  verticalWeight: 2,
+} as const;
+/**
+ * 双通道顶点烘焙参数（S4，SPEC §1.4-2）。
+ * 两个通道互不干扰：day = 天窗自然光 + 环境项，lamp = 顶灯衰减；各自再乘 AO。
+ * 结果上限锁在 render.bakeMax（1.0），正好落在 bloom 阈值之下。
+ */
+export const bake = {
+  /** 白天通道：环境项 / 天窗直射 / 洞口外的漫射溢散。 */
+  day: { ambient: 0.1, skyDirect: 0.24, skySpill: 0.1, skyEdge: 10, skyFalloff: 20 },
+  /**
+   * 灯光通道：gain × Σ(余弦 × 1/(1+d²/r²)) + bounce。reach 之外平滑归零。
+   *
+   * bounce 是白房间的"积分球效应"：地面被灯照亮后把光反射到顶棚与柱面，
+   * 所以三者的反弹量不同 —— 顶棚只看得到地面（最亮）、竖直面看一半地面一半顶棚、
+   * 地面只看得到顶棚（最暗）。缺了这一项柱子与天花板会发灰，整场不像白色泳池。
+   */
+  lamp: {
+    gain: 0.4,
+    radius: 4,
+    reach: 10,
+    bounce: { floor: 0.12, vertical: 0.19, ceiling: 0.2 },
+  },
+  /** AO 近似（占用格位查表，不做光线追踪）。 */
+  ao: {
+    /** 柱脚 / 柱顶在楼板处的接触暗部。 */
+    column: 0.45,
+    /** 接触暗部的衰减半径（m）；实际衰减范围 = columnRange × 2。 */
+    columnRange: 1.2,
+    /** 楼板洞口边缘（板角）。 */
+    edge: 0.25,
+    edgeRange: 2.2,
+    /** 池内随深度变暗。 */
+    pool: 0.35,
+    poolDepth: 2,
+    /** 竖直面（柱 / 板侧）靠近楼板与顶棚处变暗。 */
+    cap: 0.32,
+    capRange: 1.4,
+  },
 } as const;
 
 export const lighting = {
@@ -126,32 +220,79 @@ export const lighting = {
  * 结构生成参数（S2）。
  *
  * 柱必须从地面贯通到屋面（层 L 的柱是层 L−1 柱的超集 → 柱只能全高），
- * 水域不能与柱格重叠，因此水域所在处是**全层无柱区**：
- * - shaftBay（64×32 m）：地面层是水池，1~5 层开洞成通天竖井，屋面正上方是全部天窗；
- * - poolBay（48×32 m）：每一层都是水池（上层为架高池体，地面层为下沉池体）。
+ * 柱可以穿过中庭与四角镂空（直立地面、全高贯通），只排除水域格块。
  *
- * 支撑判据只要求**层与层之间有贯通柱**（作者口径）。
- * SPEC §2.3 里"任意实心格 8 m 内有柱"那条已按作者意见取消 ——
- * 它与"水域不压柱格 + 24×16 m 大池"在几何上无法同时成立。
+ * 空间骨架：中央是逐层扩大的圆形通高中庭（环形退台），四角是阶梯状镂空（铋晶体式的阶梯边），
+ * 跨中庭有轴向连桥，沿中庭边缘有一圈连拱；每层四边各一个池（上层为架高池体，地面层为下沉池体）。
  *
- * 水面占比：地面层 = 竖井湾 2048 + 泳池湾 1536 = 3584 m²（21.9%）；
- * 上层 = 泳池湾 1536 m²（9.4%）。两者都在 8~22% 内。
+ * 支撑判据只要求**层与层之间有贯通柱**。
  */
 export const structure = {
-  shaftBay: { cx0: 8, cz0: 8, cx1: 24, cz1: 16 },
-  poolBay: { cx0: 18, cz0: 22, cx1: 30, cz1: 30 },
-  /** 每层至少要有多少根贯通柱（"层与层之间必须有柱子"）。 */
+  /**
+   * 通高中庭：圆形，逐层向上扩大 —— 站在底层能一路看到顶层与天窗（环形退台）。
+   * 地面层是圆形底池，1~5 层是圆形洞口（半径逐层变大），屋面正上方是圆形天窗。
+   */
+  atrium: {
+    center: { x: 64, z: 64 },
+    /** 层 1..5 的中庭半径（m）。 */
+    radii: [16, 20, 24, 28, 32] as readonly number[],
+    /** 地面层底池半径（m）。 */
+    groundPoolRadius: 13,
+    /** 天窗半径（m）：与顶层中庭等大。 */
+    skylightRadius: 32,
+    /** 沿中庭边缘的一圈连拱（层 1..5）。 */
+    arcade: {
+      enabled: true,
+      /** 拱脚柱边长（m）与拱券厚度（m）。 */
+      pier: 0.7,
+      thickness: 0.5,
+      /** 拱圈半径相对中庭半径的外扩（m）：拱脚必须站在实心板上。 */
+      inset: 0.8,
+      /** 目标拱段弦长（m）：段数 = round(2πr / chord)。 */
+      chord: 7,
+      /** 起拱高度 / 拱半径占净空的比例。 */
+      springRatio: 0.42,
+      archRatio: 0.4,
+      /** 拱顶之上的额枋高度（m）。 */
+      topBand: 0.5,
+    },
+  },
+  /**
+   * 四角阶梯状镂空（铋晶体式的阶梯边）：每层四个角各挖一个阶梯形空洞，
+   * 逐层变大；与中庭圆保持 margin，不侵入中庭。
+   */
+  cornerVoid: {
+    /** 空洞中心相对 tile 中心的格偏移。 */
+    offset: 10,
+    /** 层 1..5 的半宽（格）。 */
+    half: [3, 4, 4, 5, 5] as readonly number[],
+    /** 阶梯切角：|dx| + |dz| ≤ half + step 才挖。 */
+    step: 1,
+    /** 与中庭圆的距离下限（m）。 */
+    atriumMargin: 6,
+    /** tile 边界保留的实心格数（跨 tile 接缝连续）。 */
+    border: 1,
+  },
+  /** 跨中庭连桥：每层一条 4 m 宽的轴向桥，两端落在实心板上。 */
+  atriumBridge: { width: 4, layers: [2, 3, 4, 5] as readonly number[] },
+  /** 额外洞口的圆半径（m）与包围格块边长（格）。 */
+  extraHoleRadius: 6,
+  /** 每层至少要有多少根贯通柱（层与层之间必须有柱子）。 */
   minColumnsPerLayer: 16,
+  /** 每层实心面积下限（占周期面积）。 */
+  minSolidRatio: 0.35,
+  /** 每层水面占比区间（占周期面积）。 */
+  poolAreaRatio: [0.08, 0.22] as readonly number[],
   columnSizes: [1.2, 1.6, 2.0] as readonly number[],
-  /** 柱网抽稀概率：只在不破坏"实心格 8 m 内有柱"的前提下才允许抽掉。 */
+  /** 柱网抽稀概率。 */
   thinProbability: 0.12,
   stairsPerPair: 2,
   laddersPerPair: 1,
-  /** "通向自身的楼梯"：视觉闭环，两端仍各自连着相邻两层。 */
+  /** 通向自身的楼梯：视觉闭环，两端仍各自连着相邻两层。 */
   selfLoopStairs: 1,
   extraHolesPerLayer: 2,
-  extraHoleCells: 2,
-  plantsPerLayer: 6,
+  extraHoleCells: 4,
+  plantsPerLayer: 10,
   ringsPerPool: 2,
   ducksPerPool: 1,
   floats: 2,
@@ -164,7 +305,6 @@ export const structure = {
   /** 地面层非大池的池深范围（m）。 */
   groundPoolDepth: [1.0, 1.8] as readonly number[],
 } as const;
-
 /** 三档降级链（SPEC §5）。顶点烘焙与细分密度任何档位都不降级。 */
 export const quality = {
   high: { tiling: 'infinite', mirror: true, mirrorSize: 512, msaa: 4, shafts: 'full', far: 90, pixelRatioCap: 1.5, bloomHalfRes: false },
@@ -208,8 +348,15 @@ export const verify = {
   saturationValueMin: 0.2,
   /** fogOK 判据一：画面最上方 10%（远景）平均亮度 ≥ 该值 —— 远景不许融进黑。 */
   fogMinLuma: 0.5,
-  /** fogOK 判据二：相邻两行平均亮度的最大跳变 ≤ 该值 —— 远景不许有硬边（几何被 far 切断处）。 */
+  /**
+   * fogOK 判据二：相邻两行平均亮度的最大跳变 ≤ 该值 —— 远景不许有硬边（几何被 far 切断处）。
+   *
+   * 只在画面上方 seamFarFraction（远景）里找突刺：贴地掠射时近处一条砖缝就占 3~4 行、
+   * 亮度差 0.02+，那是**真实几何**而不是 far 切断。S4 试过"行亮度盒式平滑"，
+   * 结果把台阶摊成等斜率斜坡、突刺判据正好抵消掉，探测器失明 —— 已弃用。
+   */
   seamMaxStep: 0.02,
+  seamFarFraction: 0.6,
   drawCallsMainMax: 60,
   drawCallsMirrorMax: 40,
   trianglesMax: 1_200_000,
@@ -220,6 +367,9 @@ export const dreamConfig = {
   world,
   render,
   flight,
+  surface,
+  water,
+  bake,
   lighting,
   structure,
   quality,

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { DreamConfig } from '../core/dreamConfig';
-import type { GeometryBatches, InstanceTransform } from './builders';
+import type { GeometryBatches } from './builders';
 import type { StructureMaterials } from './materials';
 import type { ModuleSpec } from './moduleSpec';
 import type { Variant } from './variant';
@@ -15,8 +15,6 @@ export interface TileFieldOptions {
 
 interface Batch {
   mesh: THREE.InstancedMesh;
-  /** null = 整个 tile 一个实例（楼板/屋面）；否则每个 tile 展开成 locals.length 个实例 */
-  locals: THREE.Matrix4[] | null;
 }
 
 /** 雾球半径 60 < 周期/2 = 64 → 最多触及 2×2 个 tile；留 3×3 余量。 */
@@ -45,6 +43,7 @@ export class TileField {
   private frame = 0;
   private lastSyncFrame = -10;
   private tileCount = 0;
+  private lastTiles: { tx: number; tz: number }[] = [];
   private variant: Variant | null = null;
 
   constructor(options: TileFieldOptions) {
@@ -57,17 +56,20 @@ export class TileField {
     this.rebaseEvery = options.cfg.world.rebaseEvery;
 
     const { batches, materials } = options;
-    for (const geometry of [...batches.layers, batches.roof]) {
-      this.addBatch(geometry, materials.layer, null, 'tile');
+    // 每类批次一个 InstancedMesh，实例 = tile 偏移（平铺只平移，不复制几何）
+    for (const geometry of [...batches.layers, batches.roof, batches.verticals]) {
+      this.addBatch(geometry, materials.layer, 'tile');
     }
-    this.addBatch(batches.columnUnit, materials.column, batches.columns, 'column');
-    this.addBatch(batches.stairUnit, materials.stair, batches.stairs, 'stair');
-    this.addBatch(batches.ladderUnit, materials.ladder, batches.ladders, 'ladder');
   }
 
   /** 当前参与渲染的 tile 数（雾球内）。 */
   get tiles(): number {
     return this.tileCount;
+  }
+
+  /** 当前参与渲染的 tile（S5 的水面用它摆同一套 tile 偏移）。 */
+  get activeTiles(): readonly { tx: number; tz: number }[] {
+    return this.lastTiles;
   }
 
   /** 批次数量 = 主 pass 的 draw call 上限（与飞了多远无关）。 */
@@ -114,21 +116,14 @@ export class TileField {
       }
     }
     this.tileCount = tiles.length;
+    this.lastTiles = tiles;
 
     const offset = new THREE.Matrix4();
-    const matrix = new THREE.Matrix4();
     for (const batch of this.batches) {
       let count = 0;
       for (const tile of tiles) {
         offset.makeTranslation(tile.tx * this.period, 0, tile.tz * this.period);
-        if (batch.locals === null) {
-          batch.mesh.setMatrixAt(count++, offset);
-        } else {
-          for (const local of batch.locals) {
-            matrix.multiplyMatrices(offset, local);
-            batch.mesh.setMatrixAt(count++, matrix);
-          }
-        }
+        batch.mesh.setMatrixAt(count++, offset);
       }
       batch.mesh.count = count;
       batch.mesh.instanceMatrix.needsUpdate = true;
@@ -171,32 +166,12 @@ export class TileField {
     this.batches.length = 0;
   }
 
-  private addBatch(
-    geometry: THREE.BufferGeometry,
-    material: THREE.Material,
-    transforms: InstanceTransform[] | null,
-    name: string,
-  ): void {
-    const perTile = transforms ? transforms.length : 1;
-    const mesh = new THREE.InstancedMesh(geometry, material, Math.max(1, MAX_TILES * perTile));
+  private addBatch(geometry: THREE.BufferGeometry, material: THREE.Material, name: string): void {
+    const mesh = new THREE.InstancedMesh(geometry, material, MAX_TILES);
     mesh.name = `tile-${name}`;
     mesh.count = 0;
     mesh.frustumCulled = true;
-
-    let locals: THREE.Matrix4[] | null = null;
-    if (transforms) {
-      locals = transforms.map((t) => {
-        const m = new THREE.Matrix4();
-        m.compose(
-          new THREE.Vector3(t.x, t.y, t.z),
-          new THREE.Quaternion(),
-          new THREE.Vector3(t.sx, t.sy, t.sz),
-        );
-        return m;
-      });
-    }
-
     this.scene.add(mesh);
-    this.batches.push({ mesh, locals });
+    this.batches.push({ mesh });
   }
 }

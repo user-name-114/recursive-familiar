@@ -4,9 +4,9 @@ import {
   columnFootprint,
   inRect,
   planGap,
-  rectArea,
   rectToPlan,
   rectsOverlap,
+  roundFitsBlock,
   type CellRect,
   type ModuleSpec,
   type PlanRect,
@@ -72,8 +72,8 @@ export function validateStructure(spec: ModuleSpec, cfg: DreamConfig): Violation
         z: 0,
       });
     }
-    if (layer.solidRatio < 0.55) {
-      add('SOLID_RATIO', `第 ${layer.index} 层实心面积 ${(layer.solidRatio * 100).toFixed(1)}% < 55%`, {
+    if (layer.solidRatio < s.minSolidRatio) {
+      add('SOLID_RATIO', `第 ${layer.index} 层实心面积 ${(layer.solidRatio * 100).toFixed(1)}% < ${(s.minSolidRatio * 100).toFixed(0)}%`, {
         x: 0,
         y: layer.baseY,
         z: 0,
@@ -234,9 +234,9 @@ export function validateStructure(spec: ModuleSpec, cfg: DreamConfig): Violation
       }
     }
 
-    for (const rect of connector.occupied) {
-      connectorCells.push({ connector: connector.id, layer: upper, rect });
-    }
+    connector.occupied.forEach((rect, i) => {
+      connectorCells.push({ connector: connector.id, layer: connector.occupiedLayers[i] ?? upper, rect });
+    });
   }
 
   for (let i = 0; i < connectorCells.length; i++) {
@@ -259,8 +259,10 @@ export function validateStructure(spec: ModuleSpec, cfg: DreamConfig): Violation
     }
     const area = pools.reduce((sum, p) => sum + p.area, 0);
     const ratio = area / periodArea;
-    if (ratio < 0.08 || ratio > 0.22) {
-      add('POOL_AREA_RATIO', `第 ${layer} 层水面占 ${(ratio * 100).toFixed(2)}%，不在 8~22% 内`, {
+    const lo = s.poolAreaRatio[0]!;
+    const hi = s.poolAreaRatio[1]!;
+    if (ratio < lo || ratio > hi) {
+      add('POOL_AREA_RATIO', `第 ${layer} 层水面占 ${(ratio * 100).toFixed(2)}%，不在 ${(lo * 100).toFixed(0)}~${(hi * 100).toFixed(0)}% 内`, {
         x: 0,
         y: spec.layers[layer]!.baseY,
         z: 0,
@@ -271,6 +273,13 @@ export function validateStructure(spec: ModuleSpec, cfg: DreamConfig): Violation
   for (const pool of spec.pools) {
     if (pool.bounds.x0 < 0 || pool.bounds.z0 < 0 || pool.bounds.x1 > period || pool.bounds.z1 > period) {
       add('POOL_OUT_OF_GRID', `池 #${pool.id} 出网格`);
+    }
+    if (pool.round && !roundFitsBlock(pool.round, pool.cells, cell)) {
+      add('ROUND_FIT', `池 #${pool.id} 的圆超出它的格块`, {
+        x: pool.round.x,
+        y: pool.waterY,
+        z: pool.round.z,
+      });
     }
     if (pool.floorY >= pool.waterY || pool.waterY >= pool.rimY) {
       add('POOL_LEVELS', `池 #${pool.id} 池底/水面/池沿高度顺序不对`, {
@@ -366,8 +375,12 @@ export function validateStructure(spec: ModuleSpec, cfg: DreamConfig): Violation
     for (let cz = 0; cz < cells; cz++) {
       for (let cx = 0; cx < cells; cx++) {
         if (!isSolid(layer, cx, cz)) continue;
-        // 天窗正下方由自然光照亮（竖井底的地面池），不参与灯覆盖判据
-        if (spec.skylights.some((sky) => inRect(sky.cells, cx, cz))) continue;
+        // 头顶是洞（通高中庭、阶梯镂空、天窗）：由自然光照亮，不参与灯覆盖判据
+        const ceilingSolid =
+          layer + 1 < layerCount
+            ? isSolid(layer + 1, cx, cz)
+            : spec.roofMask[cellIndex(cx, cz, cells)] === 1;
+        if (!ceilingSolid) continue;
         const px = (cx + 0.5) * cell;
         const pz = (cz + 0.5) * cell;
         let best = Infinity;
@@ -388,7 +401,7 @@ export function validateStructure(spec: ModuleSpec, cfg: DreamConfig): Violation
 
   // ── F. 天窗 ──
   {
-    const area = spec.skylights.reduce((sum, sky) => sum + rectArea(sky.cells, cell), 0);
+    const area = spec.skylights.reduce((sum, sky) => sum + sky.area, 0);
     const ratio = area / periodArea;
     const lo = w.skylight.coverage[0]!;
     const hi = w.skylight.coverage[1]!;
@@ -396,12 +409,18 @@ export function validateStructure(spec: ModuleSpec, cfg: DreamConfig): Violation
       add('SKYLIGHT_COVERAGE', `天窗占屋面 ${(ratio * 100).toFixed(2)}%，不在 ${(lo * 100).toFixed(0)}~${(hi * 100).toFixed(0)}% 内`);
     }
     for (const sky of spec.skylights) {
-      const dx = sky.bounds.x1 - sky.bounds.x0;
-      const dz = sky.bounds.z1 - sky.bounds.z0;
-      const long = Math.max(dx, dz);
-      const short = Math.min(dx, dz);
-      if (Math.abs(short - w.skylight.width) > 1e-6 || Math.abs(long - w.skylight.length) > 1e-6) {
-        add('SKYLIGHT_SHAPE', `天窗 #${sky.id} 为 ${dx}×${dz} m，不是 ${w.skylight.width}×${w.skylight.length} m 条形`);
+      if (sky.round) {
+        if (!roundFitsBlock(sky.round, sky.cells, cell)) {
+          add('ROUND_FIT', `天窗 #${sky.id} 的圆超出它的格块`);
+        }
+      } else {
+        const dx = sky.bounds.x1 - sky.bounds.x0;
+        const dz = sky.bounds.z1 - sky.bounds.z0;
+        const long = Math.max(dx, dz);
+        const short = Math.min(dx, dz);
+        if (Math.abs(short - w.skylight.width) > 1e-6 || Math.abs(long - w.skylight.length) > 1e-6) {
+          add('SKYLIGHT_SHAPE', `天窗 #${sky.id} 为 ${dx}×${dz} m，不是 ${w.skylight.width}×${w.skylight.length} m 条形`);
+        }
       }
       // 天窗下方 12 m 内不得有实心楼板
       for (const layer of spec.layers) {
@@ -453,7 +472,7 @@ export function validateStructure(spec: ModuleSpec, cfg: DreamConfig): Violation
     }
 
     for (const connector of spec.connectors) {
-      if (connector.occupied.some((rect) => rectsOverlap(rect, here))) {
+      if (connector.occupied.some((rect, i) => connector.occupiedLayers[i] === anchor.layer && rectsOverlap(rect, here))) {
         add('ANCHOR_IN_CONNECTOR', `锚点 #${anchor.id}（${anchor.kind}）占用连接 #${connector.id} 的净空`, {
           x: anchor.x,
           y: anchor.y,
@@ -487,13 +506,103 @@ export function validateStructure(spec: ModuleSpec, cfg: DreamConfig): Violation
     }
   }
 
+  // ── G2. 连桥与连拱 ──
+  /** 某点是否落在实心板上：mask 为实心，或在圆形洞口的格块里但位于圆外（几何层用"方形减圆"的框补上）。 */
+  const slabSolidAt = (layer: number, x: number, z: number): boolean => {
+    const cx = Math.floor(x / cell);
+    const cz = Math.floor(z / cell);
+    if (cx < 0 || cz < 0 || cx >= cells || cz >= cells) return false;
+    if (isSolid(layer, cx, cz)) return true;
+    for (const hole of spec.holes) {
+      if (hole.layer !== layer || !hole.round) continue;
+      if (!inRect(hole.cells, cx, cz)) continue;
+      if (Math.hypot(x - hole.round.x, z - hole.round.z) > hole.round.r) return true;
+    }
+    return false;
+  };
+
+  for (const bridge of spec.bridges) {
+    const b = bridge.box;
+    if (Math.abs(b.y1 - spec.layers[bridge.layer]!.baseY) > 1e-6) {
+      add('BRIDGE_HEIGHT', `连桥 #${bridge.id} 顶面不在第 ${bridge.layer} 层板面上`, { x: b.x0, y: b.y1, z: b.z0 });
+    }
+    const ends =
+      bridge.axis === 'x'
+        ? [
+            { x: b.x0 + 0.5, z: (b.z0 + b.z1) / 2 },
+            { x: b.x1 - 0.5, z: (b.z0 + b.z1) / 2 },
+          ]
+        : [
+            { x: (b.x0 + b.x1) / 2, z: b.z0 + 0.5 },
+            { x: (b.x0 + b.x1) / 2, z: b.z1 - 0.5 },
+          ];
+    for (const p of ends) {
+      if (!slabSolidAt(bridge.layer, p.x, p.z)) {
+        add('BRIDGE_UNSUPPORTED', `连桥 #${bridge.id} 端部没有落在实心板上`, { x: p.x, y: b.y1, z: p.z });
+      }
+    }
+    const plan: PlanRect = { x0: b.x0, z0: b.z0, x1: b.x1, z1: b.z1 };
+    for (const pool of spec.pools) {
+      if (pool.layer !== bridge.layer) continue;
+      if (planGap(plan, pool.bounds) <= 0) {
+        add('BRIDGE_OVER_POOL', `连桥 #${bridge.id} 压在池 #${pool.id} 上`, {
+          x: (b.x0 + b.x1) / 2,
+          y: b.y1,
+          z: (b.z0 + b.z1) / 2,
+        });
+      }
+    }
+  }
+
+  for (const arcade of spec.arcades) {
+    const layer = spec.layers[arcade.layer]!;
+    if (arcade.topY > layer.baseY + layer.clear + 1e-6) {
+      add('ARCADE_TOO_TALL', `连拱 #${arcade.id} 顶 ${arcade.topY} 超过第 ${arcade.layer} 层净空`, {
+        x: arcade.x,
+        y: arcade.topY,
+        z: arcade.z,
+      });
+    }
+    for (let i = 0; i < arcade.count; i++) {
+      if (arcade.gaps.includes(i)) continue;
+      const a = (i / arcade.count) * Math.PI * 2;
+      const px = arcade.x + Math.cos(a) * arcade.r;
+      const pz = arcade.z + Math.sin(a) * arcade.r;
+      if (!slabSolidAt(arcade.layer, px, pz)) {
+        add('ARCADE_UNSUPPORTED', `连拱 #${arcade.id} 第 ${i} 个拱脚没有站在实心板上`, {
+          x: px,
+          y: layer.baseY,
+          z: pz,
+        });
+      }
+    }
+  }
+
   // ── H. 洞口登记与 mask 一致 ──
   for (const hole of spec.holes) {
+    if (hole.round && !roundFitsBlock(hole.round, hole.cells, cell)) {
+      add('ROUND_FIT', `第 ${hole.layer} 层的圆形洞口（${hole.reason}）超出它的格块`);
+    }
     for (let cz = hole.cells.cz0; cz < hole.cells.cz1; cz++) {
       for (let cx = hole.cells.cx0; cx < hole.cells.cx1; cx++) {
         if (isSolid(hole.layer, cx, cz)) {
           add('HOLE_MASK_MISMATCH', `第 ${hole.layer} 层登记的洞（${hole.reason}）在 mask 里仍是实心 (${cx},${cz})`);
         }
+      }
+    }
+  }
+
+  // 反过来：mask 里每一个非实心格都必须被某个洞登记
+  for (const layer of spec.layers) {
+    for (let cz = 0; cz < cells; cz++) {
+      for (let cx = 0; cx < cells; cx++) {
+        if (isSolid(layer.index, cx, cz)) continue;
+        if (spec.holes.some((h) => h.layer === layer.index && inRect(h.cells, cx, cz))) continue;
+        add('HOLE_UNREGISTERED', `第 ${layer.index} 层 mask 的洞 (${cx},${cz}) 没有登记`, {
+          x: (cx + 0.5) * cell,
+          y: layer.baseY,
+          z: (cz + 0.5) * cell,
+        });
       }
     }
   }

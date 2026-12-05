@@ -15,7 +15,7 @@ export interface VerifyReport {
   /** 画面最上方 10%（远景）的平均亮度：用来卡"禁止纯黑背景"。 */
   topLuma: number;
   /**
-   * 硬边突刺量：某一行相对上下两行的"额外跳变"的最大值。
+   * 硬边突刺量：远景（画面上方 seamFarFraction）里某一行相对上下两行的"额外跳变"的最大值。
    * 掠射角下雾梯度本身很陡（相邻行跳变可以到 0.02+），但那是连续坡度；
    * 真正的硬边（几何被 far 平面切断露出来）会表现为单行突刺。
    */
@@ -118,11 +118,13 @@ export function verify(
     topLuma = topSum / topRows;
 
     // 相邻行跳变 → 突刺量 = step[y] − max(step[y−1], step[y+1])
+    // 只在画面上方 seamFarFraction（远景）里找：近处地面的砖缝是真实几何，不是 far 切断。
     const steps = new Float32Array(height);
     for (let y = 1; y < height; y++) steps[y] = Math.abs(rowLuma[y]! - rowLuma[y - 1]!);
 
     seamStep = 0;
-    for (let y = 2; y < height - 1; y++) {
+    const farRows = Math.max(3, Math.round(height * cfg.verify.seamFarFraction));
+    for (let y = 2; y < Math.min(height - 1, farRows); y++) {
       const spike = steps[y]! - Math.max(steps[y - 1]!, steps[y + 1]!);
       if (spike > seamStep) {
         seamStep = spike;
