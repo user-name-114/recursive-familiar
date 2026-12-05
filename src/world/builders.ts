@@ -550,6 +550,40 @@ function addColumn(soup: QuadSoup, column: ColumnSpec, color: RGB, step: number)
 
 const ARC_STEPS = 8;
 
+/**
+ * 沿圆周切向摆放的方形柱（拱脚柱）。
+ * 轴向包围盒在环上会随角度改变实际切向宽度（±45° 时宽 1.41 倍），
+ * 拱脚就对不齐柱面、露出细缝，所以这里按切向/径向建真正的旋转方柱。
+ */
+function addTangentBox(
+  soup: QuadSoup,
+  cx: number,
+  cz: number,
+  angle: number,
+  alongHalf: number,
+  acrossHalf: number,
+  y0: number,
+  y1: number,
+  color: RGB,
+): void {
+  const tx = -Math.sin(angle);
+  const tz = Math.cos(angle);
+  const nx = Math.cos(angle);
+  const nz = Math.sin(angle);
+  const at = (s: number, m: number): [number, number] => [cx + tx * s + nx * m, cz + tz * s + nz * m];
+  const [ax, az] = at(-alongHalf, -acrossHalf);
+  const [bx, bz] = at(alongHalf, -acrossHalf);
+  const [ex, ez] = at(alongHalf, acrossHalf);
+  const [fx, fz] = at(-alongHalf, acrossHalf);
+  // 四个侧立面（法线朝外）
+  soup.quad4(ax, y0, az, bx, y0, bz, bx, y1, bz, ax, y1, az, -nx, 0, -nz, color);
+  soup.quad4(ex, y0, ez, fx, y0, fz, fx, y1, fz, ex, y1, ez, nx, 0, nz, color);
+  soup.quad4(bx, y0, bz, ex, y0, ez, ex, y1, ez, bx, y1, bz, tx, 0, tz, color);
+  soup.quad4(fx, y0, fz, ax, y0, az, ax, y1, az, fx, y1, fz, -tx, 0, -tz, color);
+  // 柱顶（拱券起拱处就压在它上面）
+  soup.quad4(ax, y1, az, bx, y1, bz, ex, y1, ez, fx, y1, fz, 0, 1, 0, color);
+}
+
 /** 连拱：沿圆周排拱脚柱，柱间架半圆拱券（拱腹到额枋顶的竖向条带 + 拱腹曲面 + 额枋顶）。 */
 function addArcade(soup: QuadSoup, arcade: ArcadeSpec, baseY: number, color: RGB): void {
   const { x, z, r, count, pier, thickness, springY, radius, topY } = arcade;
@@ -561,14 +595,8 @@ function addArcade(soup: QuadSoup, arcade: ArcadeSpec, baseY: number, color: RGB
     const p0z = z + Math.sin(a0) * r;
     const p1x = x + Math.cos(a1) * r;
     const p1z = z + Math.sin(a1) * r;
-    // 拱脚柱（四面，不带顶底）
-    addBox(
-      soup,
-      p0x - pier / 2, baseY, p0z - pier / 2,
-      p0x + pier / 2, springY, p0z + pier / 2,
-      color,
-      FACE_PX | FACE_NX | FACE_PZ | FACE_NZ,
-    );
+    // 拱脚柱：切向方柱，侧面 + 柱顶
+    addTangentBox(soup, p0x, p0z, a0, pier / 2, pier / 2, baseY, springY, color);
     if (arcade.gaps.includes(i)) continue;
 
     const dx = p1x - p0x;
@@ -583,6 +611,8 @@ function addArcade(soup: QuadSoup, arcade: ArcadeSpec, baseY: number, color: RGB
     const nz = (mz - z) / nl;
     const ox = nx * half;
     const oz = nz * half;
+    // 拱券半径 = 净开间的一半（moduleSpec 里已按 chord − pier 算好），
+    // 拱脚正好落在两侧柱面上；这里只需要防止偶发的超长弦。
     const R = Math.min(radius, chord / 2);
 
     for (let k = 0; k < ARC_STEPS; k++) {

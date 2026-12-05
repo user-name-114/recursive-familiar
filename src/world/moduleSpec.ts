@@ -709,8 +709,11 @@ export function buildModule(seed: number, cfg: DreamConfig = dreamConfig): Modul
       const chord = 2 * r * Math.sin(Math.PI / count);
       const clear = layers[layer]!.clear;
       const ceilingY = layers[layer]!.baseY + clear;
-      // radius 先定：拱券高度只跟开间与净空有关，跟起拱线无关
-      const radius = Math.min(chord / 2, clear * a.archRatio);
+      // 拱券必须**正好跨满开间**：净开间 = 弦长 − 拱脚柱宽，半圆半径取其一半，
+      // 这样拱脚正好落在两侧柱子的面上。S11 之前取 min(chord/2, clear*archRatio)，
+      // 半径比半开间小 0.2~0.6 m，拱脚悬在半空 → 拱券看着是"浮空的一条弧带"。
+      const openSpan = Math.max(0.8, chord - a.pier);
+      const radius = Math.min(openSpan / 2, clear * a.archRatio);
       // 起拱线：默认 springRatio，但必须给额枋留出 topBand 的高度
       const springY = Math.min(layers[layer]!.baseY + clear * a.springRatio, ceilingY - radius - a.topBand);
       // 额枋顶一直接到上层楼板的板底（ceilingY）。

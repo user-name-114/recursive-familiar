@@ -26,16 +26,46 @@ function smoothstep(e0: number, e1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
-/** 点到洞口形状的距离（洞口内部为 0）。圆洞口按圆算，不按包围格块算。 */
-function holeDistance(hole: HoleSpec, cell: number, px: number, pz: number): number {
+/** 把 delta 折到最近一个周期镜像上：结果落在 [-period/2, period/2]。 */
+function wrapDelta(delta: number, period: number): number {
+  const half = period * 0.5;
+  if (delta > half) return delta - period;
+  if (delta < -half) return delta + period;
+  return delta;
+}
+
+/**
+ * 周期平铺后，点到"最近的那一份矩形"的距离（矩形边长 < period；0 = 在矩形内）。
+ * AO / 天窗都按世界坐标算：本模块的洞口在相邻模块里也有镜像，若只在 [0, period) 内找，
+ * 贴边洞口（例如 z=0 起跳的连通口）会在接缝处凭空多/少一块暗部。
+ */
+function periodicRectDistance(
+  px: number,
+  pz: number,
+  x0: number,
+  x1: number,
+  z0: number,
+  z1: number,
+  period: number,
+): number {
+  const wx = x1 - x0;
+  const wz = z1 - z0;
+  const ax = wrapDelta(px - (x0 + wx * 0.5), period) + wx * 0.5; // 相对左边缘
+  const az = wrapDelta(pz - (z0 + wz * 0.5), period) + wz * 0.5; // 相对下边缘
+  const dx = Math.max(0, -ax, ax - wx);
+  const dz = Math.max(0, -az, az - wz);
+  return Math.sqrt(dx * dx + dz * dz);
+}
+
+/** 点到洞口形状的周期距离（洞口及其镜像内部为 0）。圆洞口按圆算，不按包围格块算。 */
+function holeDistance(entry: HoleEntry, period: number, px: number, pz: number): number {
+  const hole = entry.hole;
   if (hole.round) {
-    const dx = px - hole.round.x;
-    const dz = pz - hole.round.z;
+    const dx = wrapDelta(px - hole.round.x, period);
+    const dz = wrapDelta(pz - hole.round.z, period);
     return Math.max(0, Math.sqrt(dx * dx + dz * dz) - hole.round.r);
   }
-  const dx = Math.max(hole.cells.cx0 * cell - px, 0, px - hole.cells.cx1 * cell);
-  const dz = Math.max(hole.cells.cz0 * cell - pz, 0, pz - hole.cells.cz1 * cell);
-  return Math.sqrt(dx * dx + dz * dz);
+  return periodicRectDistance(px, pz, entry.x0, entry.x1, entry.z0, entry.z1, period);
 }
 
 /** 点到矩形（格）的距离（0 = 在矩形内）。 */
@@ -47,6 +77,13 @@ function rectDistance(px: number, pz: number, x0: number, x1: number, z0: number
 
 interface HoleEntry {
   hole: HoleSpec;
+  /** 未加 padding 的矩形范围（圆洞为其外包格块）与中心：中心用于把顶点折到最近镜像。 */
+  cx: number;
+  cz: number;
+  x0: number;
+  x1: number;
+  z0: number;
+  z1: number;
   minX: number;
   maxX: number;
   minZ: number;
@@ -55,6 +92,8 @@ interface HoleEntry {
 
 interface PoolEntry {
   pool: PoolSpec;
+  cx: number;
+  cz: number;
   minX: number;
   maxX: number;
   minZ: number;
@@ -85,9 +124,13 @@ export interface BakePart {
  * 两个通道各自乘 AO。AO 用占用格位与构件表查表近似，不做光线追踪。
  *
  * 纯函数：同 spec + 同几何必得同样结果；只算一个模块，平铺复用。
+ * 但"世界是周期的"这件事必须在烘焙里体现：灯、洞口 / 泳池、天窗都按 period 取最近镜像
+ * 参与计算（灯取 ±period 的 9 份镜像中够得着的，AO / 天窗直接用周期距离），
+ * 否则每个模块边缘会出现只有本模块灯照亮的暗带，接缝两边的亮度对不上。
  *
  * 性能（SPEC §5 启动期预算）：
  * - 灯与柱按 8 m 格预先算好"够得着"的候选表（按到格的最近距离筛过），每个顶点只遍历本格；
+ * - 灯的候选表按周期镜像展开，只多收贴边灯位（离边 > reach 的灯不会产生额外镜像）；
  * - 位置按 1/8 m 量化 + 轴向法线去重（相邻单元重复发射的网格顶点只算一次），开放寻址哈希；
  * - 洞口 / 泳池带包围盒剔除，exp / sqrt 只在影响范围内才调用；
  * - 地面（法线朝上）走专门的灯循环：两个余弦都是 ddy/d，不需要 sqrt；
@@ -114,37 +157,43 @@ export function bakeLight(
   const cellCount = bucketCount * bucketCount;
   const bucketOf = (v: number): number => Math.min(bucketCount - 1, Math.max(0, Math.floor(v / grid)));
 
-  // ── 洞口 / 泳池 / 天窗：带包围盒的表 ──
+  // ── 洞口 / 泳池 / 天窗：带包围盒的表（AO 距离按周期最近镜像算，见 periodicRectDistance）──
   const holesByLayer: HoleEntry[][] = Array.from({ length: layerCount }, () => []);
   for (const hole of spec.holes) {
     const pad = b.ao.edgeRange;
-    if (hole.round) {
-      holesByLayer[hole.layer]!.push({
-        hole,
-        minX: hole.round.x - hole.round.r - pad,
-        maxX: hole.round.x + hole.round.r + pad,
-        minZ: hole.round.z - hole.round.r - pad,
-        maxZ: hole.round.z + hole.round.r + pad,
-      });
-    } else {
-      holesByLayer[hole.layer]!.push({
-        hole,
-        minX: hole.cells.cx0 * cell - pad,
-        maxX: hole.cells.cx1 * cell + pad,
-        minZ: hole.cells.cz0 * cell - pad,
-        maxZ: hole.cells.cz1 * cell + pad,
-      });
-    }
+    const x0 = hole.round ? hole.round.x - hole.round.r : hole.cells.cx0 * cell;
+    const x1 = hole.round ? hole.round.x + hole.round.r : hole.cells.cx1 * cell;
+    const z0 = hole.round ? hole.round.z - hole.round.r : hole.cells.cz0 * cell;
+    const z1 = hole.round ? hole.round.z + hole.round.r : hole.cells.cz1 * cell;
+    holesByLayer[hole.layer]!.push({
+      hole,
+      cx: (x0 + x1) * 0.5,
+      cz: (z0 + z1) * 0.5,
+      x0,
+      x1,
+      z0,
+      z1,
+      minX: x0 - pad,
+      maxX: x1 + pad,
+      minZ: z0 - pad,
+      maxZ: z1 + pad,
+    });
   }
   const poolsByLayer: PoolEntry[][] = Array.from({ length: layerCount }, () => []);
   for (const pool of spec.pools) {
     const pad = 0.05;
+    const x0 = pool.round ? pool.round.x - pool.round.r : pool.bounds.x0;
+    const x1 = pool.round ? pool.round.x + pool.round.r : pool.bounds.x1;
+    const z0 = pool.round ? pool.round.z - pool.round.r : pool.bounds.z0;
+    const z1 = pool.round ? pool.round.z + pool.round.r : pool.bounds.z1;
     poolsByLayer[pool.layer]!.push({
       pool,
-      minX: (pool.round ? pool.round.x - pool.round.r : pool.bounds.x0) - pad,
-      maxX: (pool.round ? pool.round.x + pool.round.r : pool.bounds.x1) + pad,
-      minZ: (pool.round ? pool.round.z - pool.round.r : pool.bounds.z0) - pad,
-      maxZ: (pool.round ? pool.round.z + pool.round.r : pool.bounds.z1) + pad,
+      cx: (x0 + x1) * 0.5,
+      cz: (z0 + z1) * 0.5,
+      minX: x0 - pad,
+      maxX: x1 + pad,
+      minZ: z0 - pad,
+      maxZ: z1 + pad,
     });
   }
   const skies: SkyEntry[] = spec.skylights.map((sk) => ({
@@ -153,24 +202,43 @@ export function bakeLight(
     r: sk.round ? sk.round.r : Math.min(sk.bounds.x1 - sk.bounds.x0, sk.bounds.z1 - sk.bounds.z0) / 2,
   }));
 
-  // ── 灯：扁平化 + 按格候选表（只收 reach 内够得着的）──
+  // ── 灯：扁平化 + 周期化按格候选表（含跨 tile 的镜像灯）──
+  // 一个模块只被烘焙一次、之后无限平铺，但世界里每个模块的灯在相邻模块里有镜像。
+  // 候选表若只收本模块的灯，模块边缘 reach(=10 m) 内的顶点就少掉外侧的灯，
+  // 于是每个模块呈"中间亮、四边一条暗带"的方形光斑，接缝处硬跳变。
+  // 这里把每盏亮灯按 ±period 镜像成 9 份，只保留"与模块矩形最近距离 ≤ reach"的镜像；
+  // 顶点循环直接拿镜像坐标算 ddx/ddz —— 最近像即真实世界距离，
+  // 且因为 reach ≪ period/2，不存在两个镜像同时落在 reach 内的混叠。
+  const reach = b.lamp.reach;
   const lamps = spec.lamps;
-  const lampCount = lamps.length;
-  const lampX = new Float32Array(lampCount);
-  const lampY = new Float32Array(lampCount);
-  const lampZ = new Float32Array(lampCount);
-  const lampLayer = new Int32Array(lampCount);
-  const lampBuckets: number[][] = Array.from({ length: cellCount }, () => []);
+  const copyX: number[] = [];
+  const copyY: number[] = [];
+  const copyZ: number[] = [];
+  const copyLayer: number[] = [];
   for (const lamp of lamps) {
-    lampX[lamp.id] = lamp.x;
-    lampY[lamp.id] = lamp.y;
-    lampZ[lamp.id] = lamp.z;
-    lampLayer[lamp.id] = lamp.layer;
     // 熄灭的灯不参与烘焙：它会在地面上留下一块暗斑
     if (lamp.dead) continue;
-    lampBuckets[bucketOf(lamp.z) * bucketCount + bucketOf(lamp.x)]!.push(lamp.id);
+    for (let oz = -period; oz <= period; oz += period) {
+      for (let ox = -period; ox <= period; ox += period) {
+        const lx = lamp.x + ox;
+        const lz = lamp.z + oz;
+        if (rectDistance(lx, lz, 0, period, 0, period) > reach) continue;
+        copyX.push(lx);
+        copyY.push(lamp.y);
+        copyZ.push(lz);
+        copyLayer.push(lamp.layer);
+      }
+    }
   }
-  const reach = b.lamp.reach;
+  const lampCount = copyX.length;
+  const lampX = Float32Array.from(copyX);
+  const lampY = Float32Array.from(copyY);
+  const lampZ = Float32Array.from(copyZ);
+  const lampLayer = Int32Array.from(copyLayer);
+  const lampBuckets: number[][] = Array.from({ length: cellCount }, () => []);
+  for (let i = 0; i < lampCount; i++) {
+    lampBuckets[bucketOf(lampZ[i]!) * bucketCount + bucketOf(lampX[i]!)]!.push(i);
+  }
   const reachSpan = Math.ceil(reach / grid);
   const lampStart = new Int32Array(cellCount + 1);
   const lampIds: number[] = [];
@@ -368,11 +436,14 @@ export function bakeLight(
       ao *= 1 - b.ao.column * near * (up ? 1 : 0.5);
     }
     if (up) {
-      // 楼板洞口边缘（板角）：越靠近洞口越暗
+      // 楼板洞口边缘（板角）：越靠近洞口越暗。洞口按周期平铺取最近镜像。
       let edge = Number.POSITIVE_INFINITY;
       for (const entry of holesByLayer[room]!) {
-        if (px < entry.minX || px > entry.maxX || pz < entry.minZ || pz > entry.maxZ) continue;
-        const d = holeDistance(entry.hole, cell, px, pz);
+        const wpx = entry.cx + wrapDelta(px - entry.cx, period);
+        if (wpx < entry.minX || wpx > entry.maxX) continue;
+        const wpz = entry.cz + wrapDelta(pz - entry.cz, period);
+        if (wpz < entry.minZ || wpz > entry.maxZ) continue;
+        const d = holeDistance(entry, period, px, pz);
         if (d < edge) edge = d;
       }
       if (edge < b.ao.edgeRange) ao *= 1 - b.ao.edge * (1 - smoothstep(0, b.ao.edgeRange, edge));
@@ -385,16 +456,19 @@ export function bakeLight(
       if (dCeil < capFalloff) cap += 1 - smoothstep(0, capFalloff, Math.max(0, dCeil));
       ao *= 1 - b.ao.cap * cap;
     }
-    // 池内随深度变暗
+    // 池内随深度变暗（池体按周期平铺取最近镜像，接缝处不会多出一圈假池沿）
     let depth = 0;
     for (const entry of poolsByLayer[room]!) {
-      if (px < entry.minX || px > entry.maxX || pz < entry.minZ || pz > entry.maxZ) continue;
+      const wpx = entry.cx + wrapDelta(px - entry.cx, period);
+      if (wpx < entry.minX || wpx > entry.maxX) continue;
+      const wpz = entry.cz + wrapDelta(pz - entry.cz, period);
+      if (wpz < entry.minZ || wpz > entry.maxZ) continue;
       const pool = entry.pool;
       const below = pool.rimY - py;
       if (below <= depth) continue;
       if (pool.round) {
-        const dx = px - pool.round.x;
-        const dz = pz - pool.round.z;
+        const dx = wrapDelta(px - pool.round.x, period);
+        const dz = wrapDelta(pz - pool.round.z, period);
         const rr = pool.round.r + 0.01;
         if (dx * dx + dz * dz > rr * rr) continue;
       }
@@ -403,11 +477,11 @@ export function bakeLight(
     if (depth > 0) ao *= 1 - b.ao.pool * Math.min(1, depth * invPoolDepth);
     if (ao < 0.05) ao = 0.05;
 
-    // ── 白天通道：天窗直射 + 漫射溢散 + 环境项 ──
+    // ── 白天通道：天窗直射 + 漫射溢散 + 环境项（天窗按周期最近镜像算，接缝处不会多一圈亮边）──
     let sky = 0;
     for (const sk of skies) {
-      const dx = px - sk.cx;
-      const dz = pz - sk.cz;
+      const dx = wrapDelta(px - sk.cx, period);
+      const dz = wrapDelta(pz - sk.cz, period);
       const d = Math.sqrt(dx * dx + dz * dz);
       const direct = smoothstep(sk.r, sk.r - b.day.skyEdge, d);
       let spill = b.day.skySpill;

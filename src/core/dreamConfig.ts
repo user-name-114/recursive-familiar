@@ -1,4 +1,4 @@
-﻿/**
+/**
  * dreamConfig.ts —— 所有审美与尺度参数的唯一真源。
  *
  * 依据：SPEC §1.2 色板、§1.5 尺度与模数、§2.2 周期平铺、§2.7 飞行、
@@ -88,7 +88,7 @@ export const render = {
    */
   shafts: { maxPerTile: 6, radiusRatio: 0.7, opacity: 0.14, symbolWidth: 1.6, symbolLength: 14 },
   /** 自写扩散 pass 的强度（dreamDiffusion.frag.glsl 的 uniform 默认值）。 */
-  post: { diffusion: 0.35, aberrationPx: 1.5, grain: 0.012, vignette: 0.18, whiteBalanceMax: 0.06 },
+  post: { diffusion: 0.35, aberrationPx: 0.4, grain: 0.012, vignette: 0.18, whiteBalanceMax: 0.06 },
   /** 相机侧极缓漂移（代替顶点呼吸扰动，SPEC §2.8）。 */
   drift: { yawDeg: 0.15, offsetM: 0.02 },
 } as const;

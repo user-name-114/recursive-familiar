@@ -36,8 +36,11 @@ export interface LightShafts {
 
 const VERTEX = [
   'attribute vec2 aShaftUv;',
+  'attribute vec3 aShaftNormal;',
   'varying vec2 vShaftUv;',
   'varying float vViewZ;',
+  'varying vec3 vPosV;',
+  'varying vec3 vNormalV;',
   '#include <common>',
   'void main() {',
   '	vec4 local = vec4( position, 1.0 );',
@@ -47,6 +50,9 @@ const VERTEX = [
   '	vec4 mv = modelViewMatrix * local;',
   '	vViewZ = - mv.z;',
   '	vShaftUv = aShaftUv;',
+  '	// 视图空间下的位置与法线：片元里算 |N·V| 做掠射衰减',
+  '	vPosV = mv.xyz;',
+  '	vNormalV = normalMatrix * aShaftNormal;',
   '	gl_Position = projectionMatrix * mv;',
   '}',
 ].join('\n');
@@ -57,14 +63,21 @@ const FRAGMENT = [
   'uniform float uFogDensity;',
   'varying vec2 vShaftUv;',
   'varying float vViewZ;',
+  'varying vec3 vPosV;',
+  'varying vec3 vNormalV;',
   '#include <common>',
   'void main() {',
   '	// u ∈ [-1,1] 横向、v ∈ [0,1] 纵向（0 = 底）',
-  '	// 光筒的切面：面内接近均匀，只在两侧收一点（避免六个切面之间出现硬缝）',
-  '	float across = 1.0 - 0.6 * vShaftUv.x * vShaftUv.x;',
-  '	float along = mix( 0.18, 1.0, vShaftUv.y );',
+  '	float across = 1.0 - 0.18 * vShaftUv.x * vShaftUv.x;',
+  '	// 底端在 8% 高度内淡到 0：光筒不许在地面上留下硬边/白楔形',
+  '	float along = smoothstep( 0.0, 0.08, vShaftUv.y ) * mix( 0.35, 1.0, vShaftUv.y );',
+  '	// 掠射柔化：只是把轮廓边缘的台阶压平，不能真的按 |N·V| 衰减 ——',
+  '	// 站在光筒里往上看时墙面正好侧对镜头（N·V→0），那样整根光柱会消失。',
+  '	float facing = abs( dot( normalize( vNormalV ), normalize( - vPosV ) ) );',
+  '	facing = mix( 0.72, 1.0, pow( clamp( facing, 0.0, 1.0 ), 1.4 ) );',
   '	float fogFactor = 1.0 - exp( - uFogDensity * uFogDensity * vViewZ * vViewZ );',
-  '	float alpha = across * along * uGain * ( 1.0 - clamp( fogFactor, 0.0, 1.0 ) );',
+  '	float alpha = across * along * facing * uGain * ( 1.0 - clamp( fogFactor, 0.0, 1.0 ) );',
+  '	if ( alpha <= 0.0005 ) discard;',
   '	gl_FragColor = vec4( uColor, alpha );',
   '	#include <tonemapping_fragment>',
   '	#include <colorspace_fragment>',
@@ -79,6 +92,7 @@ export function createLightShafts(options: LightShaftsOptions): LightShafts {
 
   const positions: number[] = [];
   const uvs: number[] = [];
+  const normals: number[] = [];
   const indices: number[] = [];
 
   const quad = (
@@ -86,10 +100,25 @@ export function createLightShafts(options: LightShaftsOptions): LightShafts {
     bx: number, by: number, bz: number,
     cx: number, cy: number, cz: number,
     dx: number, dy: number, dz: number,
+    // 四个顶点的法线（顺序同 a→b→c→d）。给"顶点法线"而不是面法线，
+    // 相邻四边形在公共边上法线一致，facing 衰减才不会在缝上跳变。
+    n?: [number, number, number][],
   ): void => {
     const base = positions.length / 3;
     positions.push(ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz);
     uvs.push(-1, 0, 1, 0, 1, 1, -1, 1);
+    if (n) {
+      for (const v of n) normals.push(v[0], v[1], v[2]);
+    } else {
+      const ux = bx - ax, uy = by - ay, uz = bz - az;
+      const vx = dx - ax, vy = dy - ay, vz = dz - az;
+      let nx = uy * vz - uz * vy;
+      let ny = uz * vx - ux * vz;
+      let nz = ux * vy - uy * vx;
+      const len = Math.hypot(nx, ny, nz) || 1;
+      nx /= len; ny /= len; nz /= len;
+      normals.push(nx, ny, nz, nx, ny, nz, nx, ny, nz, nx, ny, nz);
+    }
     indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
   };
 
@@ -101,18 +130,26 @@ export function createLightShafts(options: LightShaftsOptions): LightShafts {
     if (!sky.round) continue;
     const n = tier === 'half' ? 3 : Math.min(shaftCfg.maxPerTile, 6);
     const r = sky.round.r * shaftCfg.radiusRatio;
-    const half = r * Math.tan(Math.PI / n);
+    // 内接多边形：顶点落在圆周上，顶点法线就是径向 → 跨面连续
+    const half = r * Math.sin(Math.PI / n);
     for (let i = 0; i < n; i++) {
       const a = (i / n) * Math.PI * 2;
       const cx = sky.round.x + Math.cos(a) * r;
       const cz = sky.round.z + Math.sin(a) * r;
       const tx = -Math.sin(a) * half;
       const tz = Math.cos(a) * half;
+      const radial = (px: number, pz: number): [number, number, number] => {
+        const dx = px - sky.round!.x;
+        const dz = pz - sky.round!.z;
+        const l = Math.hypot(dx, dz) || 1;
+        return [dx / l, 0, dz / l];
+      };
       quad(
         cx - tx, 0, cz - tz,
         cx + tx, 0, cz + tz,
         cx + tx, spec.roofY, cz + tz,
         cx - tx, spec.roofY, cz - tz,
+        [radial(cx - tx, cz - tz), radial(cx + tx, cz + tz), radial(cx + tx, cz + tz), radial(cx - tx, cz - tz)],
       );
       skylightQuads++;
     }
@@ -141,6 +178,7 @@ export function createLightShafts(options: LightShaftsOptions): LightShafts {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geometry.setAttribute('aShaftUv', new THREE.Float32BufferAttribute(uvs, 2));
+  geometry.setAttribute('aShaftNormal', new THREE.Float32BufferAttribute(normals, 3));
   geometry.setIndex(indices);
   geometry.computeBoundingBox();
   geometry.computeBoundingSphere();
