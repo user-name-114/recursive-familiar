@@ -275,24 +275,31 @@ function addCylinder(
 /** 架高圆池的池壁厚度（m）。 */
 const ROUND_WALL = 0.25;
 
-function addRoundPool(soup: QuadSoup, pool: PoolSpec, baseY: number, color: RGB): void {
+function addRoundPool(
+  soup: QuadSoup,
+  pool: PoolSpec,
+  baseY: number,
+  poolColor: RGB,
+  deckColor: RGB,
+  sideColor: RGB,
+): void {
   const circle = pool.round;
   if (!circle) return;
   const isRecess = pool.floorY < baseY;
 
   if (isRecess) {
-    // 下沉圆池：格块四角用框盖住，圆筒壁向下，圆底
-    addRing(soup, pool.bounds, circle, baseY, 1, color);
-    addCylinder(soup, circle, pool.floorY, baseY, true, color);
-    addDisc(soup, circle, pool.floorY, 1, color);
+    // 下沉圆池：格块四角用框盖住（框是楼板面，用板色），圆筒壁向下，圆底
+    addRing(soup, pool.bounds, circle, baseY, 1, deckColor);
+    addCylinder(soup, circle, pool.floorY, baseY, true, poolColor);
+    addDisc(soup, circle, pool.floorY, 1, poolColor);
     return;
   }
 
-  // 架高圆池：圆底 + 内壁 + 池沿环 + 外壁
-  addDisc(soup, circle, pool.floorY, 1, color);
-  addCylinder(soup, circle, pool.floorY, pool.rimY, true, color);
-  addAnnulus(soup, circle, circle.r, circle.r + ROUND_WALL, pool.rimY, 1, color);
-  addCylinder(soup, { x: circle.x, z: circle.z, r: circle.r + ROUND_WALL }, baseY, pool.rimY, false, color);
+  // 架高圆池：圆底 + 内壁（池砖色）+ 池沿环（板面砖）+ 外壁（墙面砖）
+  addDisc(soup, circle, pool.floorY, 1, poolColor);
+  addCylinder(soup, circle, pool.floorY, pool.rimY, true, poolColor);
+  addAnnulus(soup, circle, circle.r, circle.r + ROUND_WALL, pool.rimY, 1, deckColor);
+  addCylinder(soup, { x: circle.x, z: circle.z, r: circle.r + ROUND_WALL }, baseY, pool.rimY, false, sideColor);
 }
 
 function buildLayerGeometry(spec: ModuleSpec, index: number, cfg: DreamConfig): THREE.BufferGeometry {
@@ -377,7 +384,7 @@ function buildLayerGeometry(spec: ModuleSpec, index: number, cfg: DreamConfig): 
 
   for (const pool of pools) {
     if (pool.round) {
-      addRoundPool(soup, pool, yTop, poolColor);
+      addRoundPool(soup, pool, yTop, poolColor, slabColor, sideColor);
       continue;
     }
     const b = pool.bounds;
@@ -401,16 +408,16 @@ function buildLayerGeometry(spec: ModuleSpec, index: number, cfg: DreamConfig): 
 
     if (!isRecess) {
       const oh = pool.rimY - yTop;
-      // 外壁（法线朝外）
-      soup.quad(b.x0, yTop, b.z0, 0, 0, b.z1 - b.z0, 0, oh, 0, -1, 0, 0, poolColor, step);
-      soup.quad(b.x1, yTop, b.z0, 0, 0, b.z1 - b.z0, 0, oh, 0, 1, 0, 0, poolColor, step);
-      soup.quad(b.x0, yTop, b.z0, b.x1 - b.x0, 0, 0, 0, oh, 0, 0, 0, -1, poolColor, step);
-      soup.quad(b.x0, yTop, b.z1, b.x1 - b.x0, 0, 0, 0, oh, 0, 0, 0, 1, poolColor, step);
-      // 池沿顶面
-      soup.quad(b.x0, pool.rimY, b.z0, b.x1 - b.x0, 0, 0, 0, 0, wall, 0, 1, 0, poolColor, step);
-      soup.quad(b.x0, pool.rimY, b.z1 - wall, b.x1 - b.x0, 0, 0, 0, 0, wall, 0, 1, 0, poolColor, step);
-      soup.quad(b.x0, pool.rimY, iz0, wall, 0, 0, 0, 0, d, 0, 1, 0, poolColor, step);
-      soup.quad(b.x1 - wall, pool.rimY, iz0, wall, 0, 0, 0, 0, d, 0, 1, 0, poolColor, step);
+      // 外壁（法线朝外）：墙面砖，不能用水池砖，否则池子从外面看是一整块水色
+      soup.quad(b.x0, yTop, b.z0, 0, 0, b.z1 - b.z0, 0, oh, 0, -1, 0, 0, sideColor, step);
+      soup.quad(b.x1, yTop, b.z0, 0, 0, b.z1 - b.z0, 0, oh, 0, 1, 0, 0, sideColor, step);
+      soup.quad(b.x0, yTop, b.z0, b.x1 - b.x0, 0, 0, 0, oh, 0, 0, 0, -1, sideColor, step);
+      soup.quad(b.x0, yTop, b.z1, b.x1 - b.x0, 0, 0, 0, oh, 0, 0, 0, 1, sideColor, step);
+      // 池沿顶面：可走的池边，用板面砖
+      soup.quad(b.x0, pool.rimY, b.z0, b.x1 - b.x0, 0, 0, 0, 0, wall, 0, 1, 0, slabColor, step);
+      soup.quad(b.x0, pool.rimY, b.z1 - wall, b.x1 - b.x0, 0, 0, 0, 0, wall, 0, 1, 0, slabColor, step);
+      soup.quad(b.x0, pool.rimY, iz0, wall, 0, 0, 0, 0, d, 0, 1, 0, slabColor, step);
+      soup.quad(b.x1 - wall, pool.rimY, iz0, wall, 0, 0, 0, 0, d, 0, 1, 0, slabColor, step);
     }
   }
 

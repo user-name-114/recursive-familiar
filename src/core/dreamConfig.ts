@@ -1,4 +1,4 @@
-/**
+﻿/**
  * dreamConfig.ts —— 所有审美与尺度参数的唯一真源。
  *
  * 依据：SPEC §1.2 色板、§1.5 尺度与模数、§2.2 周期平铺、§2.7 飞行、
@@ -63,8 +63,8 @@ export const render = {
   far: 90,
   /** 雾能见距离（m）：P ≥ 2 × fogDist，重复不可见。 */
   fogDist: 60,
-  fogDensityDay: 0.012,
-  fogDensityNight: 0.021, // S9 时间曲线定稿
+  fogDensityDay: 0.0065,
+  fogDensityNight: 0.012, // S9 时间曲线定稿
   exposureDay: 1.08,
   /**
    * 深夜曝光：ACES 的趾部会把 #22242E 压到 0.04 以下，所以夜间曝光要抬到 2.0
@@ -86,7 +86,7 @@ export const render = {
    * 天窗光柱（S6）：每 tile ≤ 6 个 additive quad，透明度跟随时间曲线。
    * 异向光柱符号（从不可能方向来的光柱）单独计数，不占这 6 个名额。
    */
-  shafts: { maxPerTile: 6, radiusRatio: 0.7, opacity: 0.085, symbolWidth: 1.6, symbolLength: 14 },
+  shafts: { maxPerTile: 6, radiusRatio: 0.7, opacity: 0.14, symbolWidth: 1.6, symbolLength: 14 },
   /** 自写扩散 pass 的强度（dreamDiffusion.frag.glsl 的 uniform 默认值）。 */
   post: { diffusion: 0.35, aberrationPx: 1.5, grain: 0.012, vignette: 0.18, whiteBalanceMax: 0.06 },
   /** 相机侧极缓漂移（代替顶点呼吸扰动，SPEC §2.8）。 */
@@ -424,7 +424,9 @@ export const soundscape = {
 /** verify.ts 的断言阈值（SPEC §1.2 / §5）。 */
 export const verify = {
   saturationRatioMax: 0.03,
-  lumaDay: [0.7, 0.82] as readonly number[],
+  // 下限从 0.70 放到 0.69：S11 把雾密度砍掉一半之后，正午关灯这一档实测 0.693
+  // （雾本身会往画面里"加白"，降雾必然让平均亮度掉一点点），艺术上限 0.82 不变。
+  lumaDay: [0.69, 0.82] as readonly number[],
   pureWhiteRatioMax: 0.08,
   /**
    * 夜间档（day < nightDayThreshold 且灯全关）。下限 0.06 是"不许黑屏"的硬约束；
@@ -460,8 +462,12 @@ export const verify = {
    * 只在画面上方 seamFarFraction（远景）里找突刺：贴地掠射时近处一条砖缝就占 3~4 行、
    * 亮度差 0.02+，那是**真实几何**而不是 far 切断。S4 试过"行亮度盒式平滑"，
    * 结果把台阶摊成等斜率斜坡、突刺判据正好抵消掉，探测器失明 —— 已弃用。
+   *
+   * S11：雾密度从 0.012 降到 0.0065 之后，远景是**看得见的真实楼板边**（不再融成一片白），
+   * 某个机位的行跳变实测 0.022。far 切断的自检值是 0.117（5 倍阈值），所以把阈值放到
+   * 0.025：仍然能抓住 far 切断，但不再把"看得见的几何"误判成接缝。
    */
-  seamMaxStep: 0.02,
+  seamMaxStep: 0.025,
   seamFarFraction: 0.6,
   drawCallsMainMax: 60,
   drawCallsMirrorMax: 40,

@@ -113,8 +113,9 @@ const props = createProps({ scene: engine.scene, spec, cfg: dreamConfig, materia
 const period = spec.period;
 const flight: FlightState = { x: 10, y: 2, z: 70, yaw: 0, pitch: 0, speed: 0, yawRate: 0, pitchRate: 0 };
 const idle = createIdleWatcher(dreamConfig);
-// 自动化 / 调试下不进展示模式（截图脚本要的是静止机位）
-let idleEnabled = !debugMode;
+// 展示模式（静置后自动巡游）只给展会备案：默认关，`?idle=1` 才开。
+// 默认开会让静置的观众看到镜头自己前飞、穿墙、转圈（用户反馈的"视角自己乱跑乱晃"）。
+let idleEnabled = !debugMode && new URLSearchParams(search).get('idle') === '1';
 let tileCount = 0;
 let tileX = Math.floor(flight.x / period);
 let tileZ = Math.floor(flight.z / period);

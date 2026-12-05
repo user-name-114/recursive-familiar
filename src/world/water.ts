@@ -72,6 +72,11 @@ export interface WaterSurface {
    * 可以把手电灯位沿该水面做 Y 镜像；after 必须把状态还原。
    */
   setMirrorHook(hook: MirrorHook | null): void;
+  /**
+   * 手电落水（S11）：位置 / 朝向 / 强度（0 = 关）/ 锥角 / 半影。
+   * 水面是不透明的程序化着色，池底被它挡住，所以手电在水里的光斑要在这里单独算。
+   */
+  setTorch(pos: THREE.Vector3, dir: THREE.Vector3, gain: number, angle: number, penumbra: number): void;
   readonly mirror: MirrorStats;
   readonly mirrorEnabled: boolean;
   /** 当前镜像实例挂在哪个池上（调试读数）。 */
@@ -252,6 +257,13 @@ function createUniforms(cfg: DreamConfig, uniforms: LightmapUniforms, noise: THR
     uDeepColor: { value: new THREE.Color(p.deepViolet) },
     uFogColor: { value: new THREE.Color(p.fogWhite) },
     uCeilColor: { value: new THREE.Color(p.tileWhite) },
+    // S11：手电落水（水面挡住池底，光斑必须在水的 shader 里重算）
+    uTorchPos: { value: new THREE.Vector3() },
+    uTorchDir: { value: new THREE.Vector3(0, 0, -1) },
+    uTorchColor: { value: new THREE.Color(p.torchWarm) },
+    uTorchGain: { value: 0 },
+    uTorchCos: { value: Math.cos(cfg.lighting.torch.angle) },
+    uTorchCosInner: { value: Math.cos(cfg.lighting.torch.angle * (1 - cfg.lighting.torch.penumbra)) },
   };
 }
 
@@ -400,6 +412,23 @@ export function createWater(options: WaterOptions): WaterSurface {
   let nearest = Number.POSITIVE_INFINITY;
   const offset = new THREE.Matrix4();
 
+  // ── 手电落水（S11）：两套材质各自持有一份 uniform，这里统一写 ──
+  const torch = {
+    pos: new THREE.Vector3(),
+    dir: new THREE.Vector3(0, 0, -1),
+    gain: 0,
+    cos: Math.cos(cfg.lighting.torch.angle),
+    cosInner: Math.cos(cfg.lighting.torch.angle * (1 - cfg.lighting.torch.penumbra)),
+  };
+  const writeTorch = (target: WaterUniforms | null): void => {
+    if (!target) return;
+    target.uTorchPos.value.copy(torch.pos);
+    target.uTorchDir.value.copy(torch.dir);
+    target.uTorchGain.value = torch.gain;
+    target.uTorchCos.value = torch.cos;
+    target.uTorchCosInner.value = torch.cosInner;
+  };
+
   const place = (pool: PoolSpec, tx: number, tz: number): void => {
     if (!reflector || !mirrorUniforms) return;
     const ox = tx * period;
@@ -444,6 +473,15 @@ export function createWater(options: WaterOptions): WaterSurface {
     setMirrorHook(hook: MirrorHook | null): void {
       mirrorHook = hook;
     },
+    setTorch(pos: THREE.Vector3, dir: THREE.Vector3, gain: number, angle: number, penumbra: number): void {
+      torch.pos.copy(pos);
+      torch.dir.copy(dir).normalize();
+      torch.gain = gain > 0 ? gain : 0;
+      torch.cos = Math.cos(angle);
+      torch.cosInner = Math.cos(angle * (1 - penumbra));
+      writeTorch(fieldUniforms);
+      writeTorch(mirrorUniforms);
+    },
     setLevel(next: number, isDry: boolean): void {
       level = next;
       dry = isDry;
@@ -484,6 +522,9 @@ export function createWater(options: WaterOptions): WaterSurface {
           mirrorUniforms.uFogColor.value.copy(fog.color);
         }
       }
+      // 手电 uniform 每次 update 重写一遍：镜像材质是 clone 出来的另一组对象
+      writeTorch(fieldUniforms);
+      writeTorch(mirrorUniforms);
 
       // 3. 唯一镜像实例跟到最近的池（带滞回，避免在两个等距的池之间来回跳）
       let best: { pool: PoolSpec; tx: number; tz: number; d: number } | null = null;

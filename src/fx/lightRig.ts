@@ -320,6 +320,15 @@ export function createLightRig(
       cone.mesh.quaternion.copy(options.camera.quaternion);
       cone.setOpacity(torchOn ? L.torch.coneOpacity * torchGain * (1 - L.torch.coneDayFade * lightLevel) : 0);
 
+      // 手电落水（S11）：水面是不透明程序化着色，池底的真实受光被挡住，光斑要单独传给水
+      options.water?.setTorch(
+        torch.position,
+        forward,
+        torchOn ? torchGain : 0,
+        torch.angle,
+        torch.penumbra,
+      );
+
       snap.t = hours;
       snap.L = lampSlider;
       snap.T = torchGain;

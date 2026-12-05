@@ -708,9 +708,15 @@ export function buildModule(seed: number, cfg: DreamConfig = dreamConfig): Modul
       const count = Math.max(8, Math.round((2 * Math.PI * r) / a.chord));
       const chord = 2 * r * Math.sin(Math.PI / count);
       const clear = layers[layer]!.clear;
-      const springY = layers[layer]!.baseY + clear * a.springRatio;
+      const ceilingY = layers[layer]!.baseY + clear;
+      // radius 先定：拱券高度只跟开间与净空有关，跟起拱线无关
       const radius = Math.min(chord / 2, clear * a.archRatio);
-      const topY = springY + radius + a.topBand;
+      // 起拱线：默认 springRatio，但必须给额枋留出 topBand 的高度
+      const springY = Math.min(layers[layer]!.baseY + clear * a.springRatio, ceilingY - radius - a.topBand);
+      // 额枋顶一直接到上层楼板的板底（ceilingY）。
+      // S11 之前是 springY + radius + topBand，比板底矮了 ~0.8 m，连拱与楼板之间留了一条缝：
+      // 从池边仰视是一条黑线，上层楼板看着像"没有厚度"。
+      const topY = ceilingY - 0.002;
       const gaps: number[] = [];
       for (let i = 0; i < count; i++) {
         const am = ((i + 0.5) / count) * Math.PI * 2;

@@ -37,6 +37,14 @@ uniform vec3 uDeepColor;
 uniform vec3 uFogColor;
 uniform vec3 uCeilColor;
 
+// S11：手电。uTorchGain = 0 时整段关掉（手电没开 / 降级档），uniform 由 lightRig 每帧写。
+uniform vec3 uTorchPos;
+uniform vec3 uTorchDir;
+uniform vec3 uTorchColor;
+uniform float uTorchGain;
+uniform float uTorchCos;
+uniform float uTorchCosInner;
+
 varying vec4 vUv;
 varying vec3 vWorld;
 varying float vViewZ;
@@ -93,9 +101,35 @@ void main() {
 	float cz = min( caustics( cu, uTime * 0.6 ), 1.6 );
 	bottom *= 1.0 + ( cz - 0.85 ) * uCaustics * cdetail;
 	bottom = mix( bottom, uDeepColor, clamp( vDepth / uDeepRange, 0.0, 1.0 ) * uDeepMix );
+	// 池底自身的漫反射率：手电光斑要按它着色，不能乘到 bottom 上（夜里 bottom 已经是 0）
+	vec3 albedo = bottom;
 	bottom *= light;
 
+	// ── 手电（S11）：光锥打在水面上 ──
+	// 水面把池底挡住了，而池底是真实被 SpotLight 照亮的 tile 几何，所以手电的"落在水里的光斑"
+	// 必须在水的 shader 里重算一遍：一个透过水体的漫反射光斑 + 一个 Blinn-Phong 湿地面高光。
+	float torchSpec = 0.0;
+	if ( uTorchGain > 0.0 ) {
+		vec3 Lt = uTorchPos - vWorld;
+		float d2 = dot( Lt, Lt );
+		float dist = sqrt( d2 );
+		vec3 LtN = Lt / max( dist, 1e-4 );
+		// 光锥遮罩：外沿 → 内沿 smoothstep，penumbra 控制软硬
+		float coneMask = smoothstep( uTorchCos, uTorchCosInner, dot( - LtN, uTorchDir ) );
+		// 距离衰减（SpotLight decay 2 的近似）：手电离水面 0.5~20 m
+		float atten = 1.0 / ( 1.0 + d2 * 0.05 );
+		float torch = coneMask * atten * uTorchGain * 2.2;
+		// 池底：水越深越暗（真折射不做，只压一点透过率）
+		float absorb = exp( - max( vDepth, 0.0 ) * 0.35 );
+		bottom += albedo * uTorchColor * torch * absorb * 1.2;
+		// 水面高光：指数很高才是湿亮的点光，掠射角稍弱（F 大的地方是镜子，高光会被反射盖掉）
+		vec3 Ht = normalize( LtN + V );
+		float spec = pow( max( dot( N, Ht ), 0.0 ), 240.0 );
+		torchSpec = spec * torch * 2.5 * ( 1.0 - F * 0.6 );
+	}
+
 	vec3 col = mix( bottom, refl, F );
+	col += uTorchColor * torchSpec;
 
 	// ── 雾：与 FogExp2 同式 ──
 	float fogFactor = 1.0 - exp( - uFogDensity * uFogDensity * vViewZ * vViewZ );
