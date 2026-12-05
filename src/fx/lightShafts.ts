@@ -74,7 +74,7 @@ const FRAGMENT = [
   '	// 掠射柔化：只是把轮廓边缘的台阶压平，不能真的按 |N·V| 衰减 ——',
   '	// 站在光筒里往上看时墙面正好侧对镜头（N·V→0），那样整根光柱会消失。',
   '	float facing = abs( dot( normalize( vNormalV ), normalize( - vPosV ) ) );',
-  '	facing = mix( 0.72, 1.0, pow( clamp( facing, 0.0, 1.0 ), 1.4 ) );',
+  '	facing = pow( clamp( facing, 0.0, 1.0 ), 0.7 );',
   '	float fogFactor = 1.0 - exp( - uFogDensity * uFogDensity * vViewZ * vViewZ );',
   '	float alpha = across * along * facing * uGain * ( 1.0 - clamp( fogFactor, 0.0, 1.0 ) );',
   '	if ( alpha <= 0.0005 ) discard;',
