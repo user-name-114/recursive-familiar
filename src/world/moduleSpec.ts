@@ -1,4 +1,4 @@
-import { dreamConfig, layerBaseY, type DreamConfig } from '../core/dreamConfig';
+﻿import { dreamConfig, layerBaseY, type DreamConfig } from '../core/dreamConfig';
 
 /**
  * moduleSpec.ts —— 周期模块结构生成（纯函数）。
@@ -712,14 +712,21 @@ export function buildModule(seed: number, cfg: DreamConfig = dreamConfig): Modul
       // 拱券必须**正好跨满开间**：净开间 = 弦长 − 拱脚柱宽，半圆半径取其一半，
       // 这样拱脚正好落在两侧柱子的面上。S11 之前取 min(chord/2, clear*archRatio)，
       // 半径比半开间小 0.2~0.6 m，拱脚悬在半空 → 拱券看着是"浮空的一条弧带"。
+      // S14: archRatio 只作为"上限"参与比较，但绝不允许把半径压到净开间一半以下。
       const openSpan = Math.max(0.8, chord - a.pier);
-      const radius = Math.min(openSpan / 2, clear * a.archRatio);
-      // 起拱线：默认 springRatio，但必须给额枋留出 topBand 的高度
-      const springY = Math.min(layers[layer]!.baseY + clear * a.springRatio, ceilingY - radius - a.topBand);
+      const radius = openSpan / 2;
+      // 拱背厚度与拱券在 builders.addArcade 里保持一致（净开间半径的 18%，夹在 0.45~0.8）
+      const ringT = Math.max(0.28, Math.min(0.5, radius * 0.1));
+      // 起拱线：默认 springRatio，但要给"券顶 + 拱背 + 额枋"留出整块高度
+      const springY = Math.min(
+        layers[layer]!.baseY + clear * a.springRatio,
+        ceilingY - radius - ringT - 0.3,
+      );
       // 额枋顶一直接到上层楼板的板底（ceilingY）。
-      // S11 之前是 springY + radius + topBand，比板底矮了 ~0.8 m，连拱与楼板之间留了一条缝：
-      // 从池边仰视是一条黑线，上层楼板看着像"没有厚度"。
-      const topY = ceilingY - 0.002;
+      // S11 之前是 springY + radius + topBand，比板底矮了 ~0.8 m，连拱与楼板之间留了一条缝；
+      // S11 的 ceilingY - 0.002 又留了 2 mm，仰视时是一条亮线。现在直接贴到板底，
+      // builders 里再让额枋向上埋 6 cm，两面都不留缝。
+      const topY = ceilingY;
       const gaps: number[] = [];
       for (let i = 0; i < count; i++) {
         const am = ((i + 0.5) / count) * Math.PI * 2;

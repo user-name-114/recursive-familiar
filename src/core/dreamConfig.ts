@@ -337,7 +337,7 @@ export const structure = {
   /** 梯段/爬梯两端的平台净宽（m）。 */
   landing: 1.2,
   /** 上层架高池体：池壁高出楼板、池底略高于楼板（避免出现悬空结构）。 */
-  raisedPool: { rim: 0.6, floor: 0.1, water: 0.45 },
+  raisedPool: { rim: 0.6, floor: 0.1, water: 0.32 },
   /** 地面层非大池的池深范围（m）。 */
   groundPoolDepth: [1.0, 1.8] as readonly number[],
 } as const;

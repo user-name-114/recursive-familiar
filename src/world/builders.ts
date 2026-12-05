@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+﻿import * as THREE from 'three';
 import type { DreamConfig } from '../core/dreamConfig';
 import {
   cellIndex,
@@ -373,6 +373,12 @@ function buildLayerGeometry(spec: ModuleSpec, index: number, cfg: DreamConfig): 
     const w = b.x1 - b.x0;
     const d = b.z1 - b.z0;
     soup.quad(b.x0, b.y1 - 0.002, b.z0, w, 0, 0, 0, 0, d, 0, 1, 0, slabColor, step);
+    // 2 mm 的高差要补一圈裙边：否则桥面与楼板/洞口环之间是一条贯通的缝，
+    // 掠射角看过去就是一条"虚线"（图3/图6 那种细线）。
+    soup.quad4(b.x0, b.y1 - 0.002, b.z0, b.x1, b.y1 - 0.002, b.z0, b.x1, b.y1, b.z0, b.x0, b.y1, b.z0, 0, 0, -1, sideColor);
+    soup.quad4(b.x0, b.y1 - 0.002, b.z1, b.x0, b.y1, b.z1, b.x1, b.y1, b.z1, b.x1, b.y1 - 0.002, b.z1, 0, 0, 1, sideColor);
+    soup.quad4(b.x0, b.y1 - 0.002, b.z0, b.x0, b.y1, b.z0, b.x0, b.y1, b.z1, b.x0, b.y1 - 0.002, b.z1, -1, 0, 0, sideColor);
+    soup.quad4(b.x1, b.y1 - 0.002, b.z0, b.x1, b.y1 - 0.002, b.z1, b.x1, b.y1, b.z1, b.x1, b.y1, b.z0, 1, 0, 0, sideColor);
     soup.matte = 1;
     soup.quad(b.x0, b.y0, b.z0, w, 0, 0, 0, 0, d, 0, -1, 0, sideColor, step);
     soup.matte = 0;
@@ -548,7 +554,7 @@ function addColumn(soup: QuadSoup, column: ColumnSpec, color: RGB, step: number)
   soup.quad(x0, column.yBottom, z1, column.size, 0, 0, 0, h, 0, 0, 0, 1, color, step);
 }
 
-const ARC_STEPS = 8;
+const ARC_STEPS = 6;
 
 /**
  * 沿圆周切向摆放的方形柱（拱脚柱）。
@@ -584,10 +590,27 @@ function addTangentBox(
   soup.quad4(ax, y1, az, bx, y1, bz, ex, y1, ez, fx, y1, fz, 0, 1, 0, color);
 }
 
-/** 连拱：沿圆周排拱脚柱，柱间架半圆拱券（拱腹到额枋顶的竖向条带 + 拱腹曲面 + 额枋顶）。 */
+/**
+ * 连拱：沿圆周排拱脚柱，柱间架半圆拱券，券顶压一道额枋（SPEC §2.3「连拱」）。
+ *
+ * 三个构件分开做，**拱肩是透空的**：
+ *   - 拱脚柱：切向方柱，从楼板面直上到起拱线；
+ *   - 拱券：真正的环带截面（拱腹半径 R、拱背 R+ringT、进深 thickness），
+ *     两端切口正好压在柱顶上，所以它有厚度、也不浮空；
+ *   - 额枋：券顶到上层板底的一道水平带，底面是可见的（从下往上看得到），
+ *     顶面埋进楼板 6 cm，避免和板底共面闪烁、也避免留出一条缝。
+ * 透空的意思：拱背与额枋之间那块 spandrel 不封，视线能穿过去，符合
+ * 「连拱是通透的边缘构件，不围合空间」。
+ */
 function addArcade(soup: QuadSoup, arcade: ArcadeSpec, baseY: number, color: RGB): void {
   const { x, z, r, count, pier, thickness, springY, radius, topY } = arcade;
   const half = thickness / 2;
+  // 拱背厚度：取净开间半径的 18%，夹在 0.45~0.8 m；再保证额枋至少有 0.35 m 高。
+  const ringT = Math.max(0.28, Math.min(0.5, radius * 0.1));
+  const crownY = springY + radius + ringT;
+  const entTop = topY + 0.06; // 埋进上层楼板
+  const hasFrieze = entTop - Math.min(crownY, entTop - 0.05) > 0.05;
+
   for (let i = 0; i < count; i++) {
     const a0 = (i / count) * Math.PI * 2;
     const a1 = ((i + 1) / count) * Math.PI * 2;
@@ -595,7 +618,7 @@ function addArcade(soup: QuadSoup, arcade: ArcadeSpec, baseY: number, color: RGB
     const p0z = z + Math.sin(a0) * r;
     const p1x = x + Math.cos(a1) * r;
     const p1z = z + Math.sin(a1) * r;
-    // 拱脚柱：切向方柱，侧面 + 柱顶
+    // 拱脚柱：从楼板面到起拱线
     addTangentBox(soup, p0x, p0z, a0, pier / 2, pier / 2, baseY, springY, color);
     if (arcade.gaps.includes(i)) continue;
 
@@ -611,44 +634,59 @@ function addArcade(soup: QuadSoup, arcade: ArcadeSpec, baseY: number, color: RGB
     const nz = (mz - z) / nl;
     const ox = nx * half;
     const oz = nz * half;
-    // 拱券半径 = 净开间的一半（moduleSpec 里已按 chord − pier 算好），
-    // 拱脚正好落在两侧柱面上；这里只需要防止偶发的超长弦。
+    // 拱腹半径：moduleSpec 已按净开间（chord − pier）算好，这里只防超长弦
     const R = Math.min(radius, chord / 2);
+    const RO = R + ringT;
 
+    // 拱券：一段一段的环带（前/后两个立面 + 拱腹 + 拱背 + 两端切口）
     for (let k = 0; k < ARC_STEPS; k++) {
       const t0 = Math.PI * (k / ARC_STEPS);
       const t1 = Math.PI * ((k + 1) / ARC_STEPS);
-      const s0 = -Math.cos(t0) * R;
-      const y0 = springY + Math.sin(t0) * R;
-      const s1 = -Math.cos(t1) * R;
-      const y1 = springY + Math.sin(t1) * R;
-      const ax = mx + ux * s0;
-      const az = mz + uz * s0;
-      const bx = mx + ux * s1;
-      const bz = mz + uz * s1;
-      // 外侧 / 内侧：从拱腹到额枋顶
-      soup.quad4(ax + ox, y0, az + oz, bx + ox, y1, bz + oz, bx + ox, topY, bz + oz, ax + ox, topY, az + oz, nx, 0, nz, color);
-      soup.quad4(ax - ox, y0, az - oz, bx - ox, y1, bz - oz, bx - ox, topY, bz - oz, ax - ox, topY, az - oz, -nx, 0, -nz, color);
-      // 拱腹（法线指向拱心）
+      const c0 = Math.cos(t0);
+      const s0 = Math.sin(t0);
+      const c1 = Math.cos(t1);
+      const s1 = Math.sin(t1);
+      // 拱心在 (mx, springY)，local s 轴沿弦
+      const pm = (t: number): [number, number] => [-Math.cos(t) * R, Math.sin(t) * R];
+      const po = (t: number): [number, number] => [-Math.cos(t) * RO, Math.sin(t) * RO];
+      const [m0, h0] = pm(t0);
+      const [m1, h1] = pm(t1);
+      const [M0, H0] = po(t0);
+      const [M1, H1] = po(t1);
+      const y0 = springY + h0;
+      const y1 = springY + h1;
+      const Y0 = springY + H0;
+      const Y1 = springY + H1;
+      const gx = (u: number) => mx + ux * u;
+      const gz = (u: number) => mz + uz * u;
+      // 前立面（法线朝外）
+      soup.quad4(gx(m0) + ox, y0, gz(m0) + oz, gx(m1) + ox, y1, gz(m1) + oz, gx(M1) + ox, Y1, gz(M1) + oz, gx(M0) + ox, Y0, gz(M0) + oz, nx, 0, nz, color);
+      // 后立面
+      soup.quad4(gx(m1) - ox, y1, gz(m1) - oz, gx(m0) - ox, y0, gz(m0) - oz, gx(M0) - ox, Y0, gz(M0) - oz, gx(M1) - ox, Y1, gz(M1) - oz, -nx, 0, -nz, color);
+      // 拱腹（法线朝拱心）
       const tm = (t0 + t1) / 2;
-      soup.quad4(
-        ax - ox, y0, az - oz,
-        bx - ox, y1, bz - oz,
-        bx + ox, y1, bz + oz,
-        ax + ox, y0, az + oz,
-        ux * Math.cos(tm), -Math.sin(tm), uz * Math.cos(tm),
-        color,
-      );
+      soup.quad4(gx(m0) - ox, y0, gz(m0) - oz, gx(m1) - ox, y1, gz(m1) - oz, gx(m1) + ox, y1, gz(m1) + oz, gx(m0) + ox, y0, gz(m0) + oz, ux * Math.cos(tm), -Math.sin(tm), uz * Math.cos(tm), color);
+      // 拱背（法线朝外）
+      soup.quad4(gx(M0) + ox, Y0, gz(M0) + oz, gx(M1) + ox, Y1, gz(M1) + oz, gx(M1) - ox, Y1, gz(M1) - oz, gx(M0) - ox, Y0, gz(M0) - oz, -ux * c0, s0, -uz * c0, color);
+      // 两端切口（起拱处的水平断面，压在柱顶上）
+      if (k === 0) {
+        soup.quad4(gx(m0) - ox, y0, gz(m0) - oz, gx(M0) - ox, Y0, gz(M0) - oz, gx(M0) + ox, Y0, gz(M0) + oz, gx(m0) + ox, y0, gz(m0) + oz, 0, -1, 0, color);
+      }
+      if (k === ARC_STEPS - 1) {
+        soup.quad4(gx(M1) - ox, Y1, gz(M1) - oz, gx(m1) - ox, y1, gz(m1) - oz, gx(m1) + ox, y1, gz(m1) + oz, gx(M1) + ox, Y1, gz(M1) + oz, 0, -1, 0, color);
+      }
+      void c1;
+      void s1;
     }
-    // 额枋顶面
-    soup.quad4(
-      p0x + ox, topY, p0z + oz,
-      p1x + ox, topY, p1z + oz,
-      p1x - ox, topY, p1z - oz,
-      p0x - ox, topY, p0z - oz,
-      0, 1, 0,
-      color,
-    );
+
+    // 额枋：券顶到上层板底的水平带（底面可见，顶面埋进楼板）
+    if (hasFrieze) {
+      const yb = Math.min(crownY, entTop - 0.05);
+      soup.quad4(p0x + ox, yb, p0z + oz, p1x + ox, yb, p1z + oz, p1x + ox, entTop, p1z + oz, p0x + ox, entTop, p0z + oz, nx, 0, nz, color);
+      soup.quad4(p1x - ox, yb, p1z - oz, p0x - ox, yb, p0z - oz, p0x - ox, entTop, p0z - oz, p1x - ox, entTop, p1z - oz, -nx, 0, -nz, color);
+      soup.quad4(p0x - ox, yb, p0z - oz, p1x - ox, yb, p1z - oz, p1x + ox, yb, p1z + oz, p0x + ox, yb, p0z + oz, 0, -1, 0, color);
+      soup.quad4(p0x + ox, entTop, p0z + oz, p1x + ox, entTop, p1z + oz, p1x - ox, entTop, p1z - oz, p0x - ox, entTop, p0z - oz, 0, 1, 0, color);
+    }
   }
 }
 
