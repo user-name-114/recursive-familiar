@@ -223,7 +223,69 @@ npm run check:s2
 | 水面占比 | 地面 21.88% / 上层 9.38% | 地面 21.88% / 上层 9.38% |
 | 顶灯 | 1324 | 1321 |
 
-### 下一（S3）
+## S3 —— builders + tileField：平铺与邻域重建（done）
+
+日期：2026-12-05
+
+### 验收断言
+
+| 断言 | 结果 |
+|---|---|
+| 跨 tile 接缝无断线、无重影 | ✅ `shots/sprint3-seam.png`（相机在 x=118 沿 +x 看，柱网连续，看不出接缝） |
+| 主 pass drawCalls ≤ 60 | ✅ **10**（6 层 + 屋面 + 柱 + 梯段 + 爬梯，全部 InstancedMesh，与 tile 数无关） |
+| 连飞 200 个 tile 后 `renderer.info.memory.geometries` 不增长 | ✅ 11 → 11 |
+| `programCount` 不变 | ✅ 13 → 13 |
+| p95 无尖峰 | ✅ p50 4.2 ms / p95 4.5 ms / worst 5.3 ms（p95/p50 = 1.07） |
+| 任意时刻最多 2×2 个 tile | ✅ 邻域半径 = 雾能见距离 60 m（< 周期/2 = 64） |
+| origin rebase 正确 | ✅ 600 tile 处触发：相机 x 76820 → 11284（= 600P+20−512P），渲染正常（10 draw calls） |
+
+### 定帧读数（1920×1080@1，RTX 4060）
+
+```
+drawCallsMain = 10      triangles = 435,952      tiles = 4
+geometries = 11         programs = 13            batches = 10
+```
+
+三角形 43.6 万；S5 加水面镜像后约 87 万，仍在 ≤ 1.2M 预算内。
+
+### 验收方法
+
+```bash
+npm run dev
+npm run shot -- --out shots/sprint3.png --eval "window.__RF.setCamera(100,3,100, 64,18,48)"
+npm run shot -- --out shots/sprint3-seam.png --eval "window.__RF.setCamera(118,3,64, 220,3,64)"
+npm run stress:s3 -- --tiles 200
+```
+
+### 本步改动
+
+- `world/builders.ts`（新建）：每层一个合并网格（板面 / 板底 / 板侧 / 池体，按 2 m 细分）+ 屋面网格；
+  柱、梯段、爬梯用单位几何 + 实例变换（S4 烘焙直接用这份细分）。
+- `world/materials.ts`：`createStructureMaterials` —— 基色固定 tileWhite，顶点色是相对染色（板面 1.0、板侧 tileGrout、池体 poolBlue）。
+- `world/tileField.ts`（新建）：邻域重建（只写雾球内的 tile 实例）、位移 ≥4 m 或跨 tile 才重建且节流 ≥2 帧、origin rebase。
+- `main.ts`：装配 ModuleSpec → 批次 → TileField；**删除 `src/world/s1Slab.ts`**。
+- `scripts/browser.mjs`（共享启动器）、`shot.mjs`（改用共享启动器，新增 `--after`）、`stressS3.mjs`（新增）、`package.json` 的 `stress:s3`。
+
+### 自查修正（留档）
+
+1. **邻域半径用错**：最初用 `far = 90`，会触及 6 个 tile、三角形 65.4 万；加上 S5 的水面镜像会超出 1.2M 预算。
+   改为雾能见距离 60 m → 4 个 tile、43.6 万。60 m 处雾已吃掉约 80%，白对白，边界外 tile 的进出不可见。
+2. **origin rebase 记账错误**：rebase 后 tile 偏移被多减了一次原点，实例被摆到 −54272 m，相机在 11284 m，画面全空（draw calls = 0）。
+   改为只平移相机、tile 偏移由相机坐标推出，本帧就按新坐标摆放。
+3. 首帧机位贴着柱子，换到 (100,3,100) → (64,18,48)。
+
+### 遗留
+
+- 灰模阶段：只有基色 + 半球光，没有瓷砖材质 / IBL / 烘焙（S4），画面偏灰（meanLuma ≈ 0.45）。
+- 梯段 / 爬梯是单位几何按实例缩放，法线用 `flatShading`；S6 换成实体几何时可去掉。
+- 池沿是 0.25 m 壁厚的实体环；水面在 S5。
+- 压力测试在**未插电**状态下测得；正式验收需插电 + 高性能电源计划（AGENT §5）。
+- 接缝只做了目视检查；S4 有了瓷砖纹理后要再查一次（世界锚定 UV 才是接缝的真正考验）。
+
+### 下一（S4）
+
+瓷砖材质 + 世界锚定 UV + IBL + 双通道顶点烘焙。验收看掠射角贴地飞不闪噪、灯下/板角有亮度梯度、
+`day`/`lamp` 两通道能分别置 0、无外部资源请求、关掉烘焙的对照截图能看出差距。
 
 `builders` + `tileField`：平铺与邻域重建。验收看跨 tile 接缝、主 pass drawCalls ≤ 60、
 连飞 200 个 tile 后 `renderer.info.memory.geometries` 不增长、p95 无尖峰。

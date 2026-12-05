@@ -10,7 +10,8 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "shot": "node scripts/shot.mjs",
-    "check:s2": "node scripts/checkS2.mjs"
+    "check:s2": "node scripts/checkS2.mjs",
+    "stress:s3": "node scripts/stressS3.mjs"
   },
   "dependencies": {
     "three": "0.187.0"

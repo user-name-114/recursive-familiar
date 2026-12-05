@@ -1,33 +1,28 @@
 #!/usr/bin/env node
 /**
- * 定帧截图 + 渲染读数。
- *
- * 本机是双显卡笔记本：无头浏览器默认走 Intel 核显甚至 SwiftShader 软件渲染，
- * 直接测出来的是假数据。这里固定带上独显参数，并在读数里校验 renderer 字符串；
- * 不含 "RTX 4060" 时本脚本以退出码 2 结束 —— 本次测量作废。
+ * 定帧截图 + 渲染读数（强制独立显卡；renderer 不含 RTX 4060 即作废本次测量）。
  *
  * 用法（先 npm run dev）：
- *   npm run shot -- --out shots/sprint0.png
- *   npm run shot -- --out shots/sprint0.png --w 1280 --h 720 --query "q=high"
- *   npm run shot -- --probe                     # 只打印 WebGL renderer，不截图
- *   npm run shot -- --eval "window.__RF.engine.renderer.info.render"   # 读 draw calls / triangles
+ *   npm run shot -- --out shots/sprint3.png
+ *   npm run shot -- --out shots/sprint3.png --eval "window.__RF.setCamera(128,3,64, 200,3,64)"
+ *   npm run shot -- --probe
  *
  * 参数：
  *   --url <地址>         默认 http://127.0.0.1:5173/?debug=1
  *   --out <文件>         默认 shots/shot.png
  *   --w / --h / --dpr    视口，默认 1920 / 1080 / 1
- *   --query <串>         追加到地址的查询串，如 "q=medium&t=0"
+ *   --query <串>         追加到地址的查询串，如 "q=medium"
  *   --ready <ms>         等待 window.__RF_READY 的超时，默认 30000
- *   --settle <ms>        就绪后再等一会儿再截，默认 800
+ *   --settle <ms>        就绪后再等一会儿再执行 --eval，默认 800
+ *   --after <ms>         --eval 之后再等一会儿再截帧（等 tile 邻域重建），默认 400
  *   --eval <js>          截帧前在页面里执行并打印结果（JSON）
  *   --probe              只探测 WebGL 能力
  *   --browser <路径>     浏览器可执行文件；也可用环境变量 RF_BROWSER
  */
 
-import { existsSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
-import puppeteer from 'puppeteer-core';
+import { isDiscreteGPU, launch, probeGL } from './browser.mjs';
 
 const DEFAULTS = {
   url: 'http://127.0.0.1:5173/?debug=1',
@@ -37,10 +32,11 @@ const DEFAULTS = {
   dpr: 1,
   ready: 30000,
   settle: 800,
+  after: 400,
   query: '',
   eval: null,
   probe: false,
-  browser: process.env.RF_BROWSER ?? null,
+  browser: null,
 };
 
 function parseArgs(argv) {
@@ -59,6 +55,7 @@ function parseArgs(argv) {
       case 'dpr': opt.dpr = Number(next()); break;
       case 'ready': opt.ready = Number(next()); break;
       case 'settle': opt.settle = Number(next()); break;
+      case 'after': opt.after = Number(next()); break;
       case 'query': opt.query = next(); break;
       case 'eval': opt.eval = next(); break;
       case 'probe': opt.probe = true; break;
@@ -71,45 +68,16 @@ function parseArgs(argv) {
   return opt;
 }
 
-function findBrowser(explicit) {
-  if (explicit) {
-    if (!existsSync(explicit)) throw new Error(`浏览器不存在: ${explicit}`);
-    return explicit;
-  }
-  const candidates = [
-    process.env['ProgramFiles(x86)'] + '\\Microsoft\\Edge\\Application\\msedge.exe',
-    process.env.ProgramFiles + '\\Microsoft\\Edge\\Application\\msedge.exe',
-    process.env.ProgramFiles + '\\Google\\Chrome\\Application\\chrome.exe',
-    process.env['ProgramFiles(x86)'] + '\\Google\\Chrome\\Application\\chrome.exe',
-    process.env.LOCALAPPDATA + '\\Google\\Chrome\\Application\\chrome.exe',
-  ];
-  const hit = candidates.find((p) => p && existsSync(p));
-  if (!hit) throw new Error('找不到 Edge / Chrome，请用 --browser 或 RF_BROWSER 指定');
-  return hit;
-}
-
-// 实测：无头模式下不加 --force_high_performance_gpu 只会拿到 Intel 核显。
-const GPU_ARGS = [
-  '--use-angle=d3d11',
-  '--force_high_performance_gpu',
-  '--ignore-gpu-blocklist',
-  '--no-first-run',
-  '--no-default-browser-check',
-  '--hide-scrollbars',
-  '--mute-audio',
-];
-
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const opt = parseArgs(process.argv.slice(2));
-const executablePath = findBrowser(opt.browser);
 const url = opt.query ? opt.url + (opt.url.includes('?') ? '&' : '?') + opt.query : opt.url;
 
-const browser = await puppeteer.launch({
-  executablePath,
-  headless: true,
-  args: [...GPU_ARGS, `--window-size=${opt.w},${opt.h}`],
-  defaultViewport: { width: opt.w, height: opt.h, deviceScaleFactor: opt.dpr },
+const { browser, executablePath } = await launch({
+  width: opt.w,
+  height: opt.h,
+  dpr: opt.dpr,
+  browser: opt.browser,
 });
 
 let exitCode = 0;
@@ -128,24 +96,13 @@ try {
     await sleep(opt.settle);
   }
 
-  const gl = await page.evaluate(() => {
-    const c = document.createElement('canvas');
-    const ctx = c.getContext('webgl2');
-    if (!ctx) return { webgl2: false, renderer: 'n/a', maxSamples: 0, maxTextureSize: 0 };
-    const dbg = ctx.getExtension('WEBGL_debug_renderer_info');
-    return {
-      webgl2: true,
-      renderer: String(dbg ? ctx.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : ctx.getParameter(ctx.RENDERER)),
-      maxSamples: ctx.getParameter(ctx.MAX_SAMPLES),
-      maxTextureSize: ctx.getParameter(ctx.MAX_TEXTURE_SIZE),
-    };
-  });
-
-  const discrete = /RTX 4060/i.test(gl.renderer);
+  const gl = await probeGL(page);
+  const discrete = isDiscreteGPU(gl.renderer);
 
   let evalResult;
   if (opt.eval) {
     evalResult = await page.evaluate(opt.eval);
+    await sleep(opt.after);
   }
 
   let outPath = null;
@@ -157,7 +114,15 @@ try {
 
   console.log(
     JSON.stringify(
-      { url, browser: executablePath, viewport: `${opt.w}x${opt.h}@${opt.dpr}`, ...gl, discreteGPU: discrete, eval: evalResult, screenshot: outPath },
+      {
+        url,
+        browser: executablePath,
+        viewport: `${opt.w}x${opt.h}@${opt.dpr}`,
+        ...gl,
+        discreteGPU: discrete,
+        eval: evalResult,
+        screenshot: outPath,
+      },
       null,
       2,
     ),

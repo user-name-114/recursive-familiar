@@ -2,14 +2,20 @@ import type { DreamConfig } from '../core/dreamConfig';
 import type { Engine } from '../core/Engine';
 import type { QualityTier } from '../core/Quality';
 import type { VerifyReport } from '../core/verify';
+import type { ModuleSpec } from '../world/moduleSpec';
+import type { TileField } from '../world/tileField';
 
-/** 自动化/调试句柄：截图脚本通过 window.__RF 读渲染器、配置与自检报告。 */
+/** 自动化/调试句柄：截图与压力脚本通过 window.__RF 读渲染器、配置与自检报告。 */
 export interface DebugHandle {
   engine: Engine;
   cfg: DreamConfig;
   tier: QualityTier;
+  spec: ModuleSpec;
+  tileField: TileField;
   /** 同步渲染一帧并返回自检报告（必须在同一任务内读 drawing buffer）。 */
   measure(): VerifyReport;
+  /** 摆相机：位置 + 注视点（S7 飞行接管后仅调试用）。 */
+  setCamera(px: number, py: number, pz: number, tx: number, ty: number, tz: number): void;
 }
 
 /** 只在 ?debug=1 下挂载；正式体验路径零 UI。 */

@@ -1,19 +1,36 @@
-import type * as THREE from 'three';
-import type { DreamConfig } from '../core/dreamConfig';
+import * as THREE from 'three';
+import { dreamConfig, type DreamConfig } from '../core/dreamConfig';
 
-/** 结构材质集合：瓷砖 / 池内瓷砖 / 混凝土哑面 / 灯面 / 磨砂玻璃。S4 填充。 */
+/**
+ * S3 结构材质（灰模阶段）：只有基色 + 顶点色区分构件。
+ * S4 换成程序化瓷砖材质（世界锚定 UV + 粗糙度/法线贴图 + IBL + 双通道烘焙注入）。
+ */
 export interface StructureMaterials {
-  readonly count: number;
+  /**
+   * 楼板 / 池体 / 屋面。材质 color = tileWhite（不取纯白），
+   * 顶点色是**相对 tileWhite 的染色**：板面 1.0、板侧 tileGrout、池体 poolBlue。
+   */
+  layer: THREE.MeshStandardMaterial;
+  column: THREE.MeshStandardMaterial;
+  stair: THREE.MeshStandardMaterial;
+  ladder: THREE.MeshStandardMaterial;
 }
 
-/** 程序化纹理 + 材质工厂（禁止外部贴图）。 */
-export function createMaterials(_cfg: DreamConfig): StructureMaterials {
-  throw new Error('createMaterials 未实现：S4');
-}
+export function createStructureMaterials(cfg: DreamConfig = dreamConfig): StructureMaterials {
+  const tile = new THREE.Color(cfg.palette.tileWhite);
+  const common = {
+    roughness: 0.3,
+    metalness: 0,
+    envMapIntensity: cfg.render.envMapIntensity,
+  } as const;
 
-/** Kelvin → RGB（Tanner Helland 近似），启动时预生成查找表。 */
-export function kelvinToRGB(_kelvin: number): [number, number, number] {
-  throw new Error('kelvinToRGB 未实现：S4');
+  return {
+    layer: new THREE.MeshStandardMaterial({ color: tile, vertexColors: true, ...common }),
+    column: new THREE.MeshStandardMaterial({ color: tile, ...common }),
+    // 梯段/爬梯用单位几何按实例缩放，非均匀缩放会扭曲法线 → 用 flatShading
+    stair: new THREE.MeshStandardMaterial({ color: tile, flatShading: true, ...common }),
+    ladder: new THREE.MeshStandardMaterial({ color: new THREE.Color(cfg.palette.tileGrout), flatShading: true, ...common }),
+  };
 }
 
 export interface LightmapUniforms {
@@ -21,10 +38,14 @@ export interface LightmapUniforms {
   uLampGain: { value: number };
 }
 
+/** Kelvin → RGB（Tanner Helland 近似），启动时预生成查找表。S4 实现。 */
+export function kelvinToRGB(_kelvin: number): [number, number, number] {
+  throw new Error('kelvinToRGB 未实现：S4');
+}
+
 /**
  * 双通道烘焙注入（SPEC §1.4-2）：所有结构材质共用同一段 onBeforeCompile 注入，
- * 在 <emissivemap_fragment> 处做加光，**不走 vertexColors 乘 albedo**。
- * 注入失败必须能整体回退并在 verify() 里报出。
+ * 在 <emissivemap_fragment> 处做加光，**不走 vertexColors 乘 albedo**。S4 实现。
  */
 export function applyLightmapPatch(_material: THREE.Material, _uniforms: LightmapUniforms): void {
   throw new Error('applyLightmapPatch 未实现：S4');

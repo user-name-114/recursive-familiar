@@ -11,7 +11,9 @@ Recursive Familiar/
 ├── AGENT.md                     硬约束（每次生成前必读）
 ├── memory-bank/                 implementation-plan / architecture / progress / visual-notes
 ├── shots/                       每 Sprint 一帧定帧截图
-├── scripts/shot.mjs             定帧截图 + 渲染读数（强制独立显卡）
+├── scripts/browser.mjs          共享浏览器启动器（强制独立显卡 + GL 探测）
+├── scripts/shot.mjs             定帧截图 + 渲染读数
+├── scripts/stressS3.mjs         200 tile 压力验收（帧时间 / 内存 / draw calls）
 ├── scripts/checkS2.mjs          S2 验收：纯 Node 跑 moduleSpec + validate
 ├── index.html
 ├── package.json                 three 锁 0.187.0
@@ -21,7 +23,7 @@ Recursive Familiar/
     ├── main.ts                  只做装配
     ├── core/                    Engine / Loop / State / Quality / dreamConfig / verify
     ├── world/                   moduleSpec / validate / lightBake / variant / tileField /
-    │                            builders / materials / envProbe / water / props / s1Slab（临时）
+    │                            builders / materials / envProbe / water / props
     ├── shaders/                 dreamDiffusion.frag.glsl / water.frag.glsl / caustics.frag.glsl
     ├── fx/                      pipeline / DreamDiffusionPass / lightShafts / lightRig / torchCone
     ├── ui/panel.ts
@@ -45,13 +47,12 @@ Recursive Familiar/
 | `world/validate.ts` | done（S2） | `validateStructure(spec, cfg): Violation[]`（纯函数）—— SPEC §2.3 全部不变量，违规带坐标 |
 | `world/lightBake.ts` | stub | `bakeLight(spec, cfg): { day: Float32Array; lamp: Float32Array }` |
 | `world/variant.ts` | stub | `variantAt(tx, tz, seed): Variant` |
-| `world/tileField.ts` | stub | `class TileField { sync(camPos, force?); setVariant(v); rebase() }` |
-| `world/builders.ts` | stub | `buildBatches(spec, cfg): GeometryBatches` —— ModuleSpec → 几何批次（merge / Instanced） |
-| `world/materials.ts` | stub | `createMaterials` / `kelvinToRGB` / `applyLightmapPatch`（注入片段） |
+| `world/tileField.ts` | done（S3） | `class TileField { sync(camPos, force?); takeRebase(); rebase(); setVariant(v) }` —— 邻域重建（半径 = 雾能见距离）、节流、origin rebase |
+| `world/builders.ts` | done（S3） | `buildBatches(spec, cfg): GeometryBatches` —— 每层一个合并网格（板面/板底/板侧/池体，2 m 细分）+ 屋面 + 柱/梯段/爬梯单位几何与实例变换 |
+| `world/materials.ts` | wip（S3） | `createStructureMaterials(cfg)`（tileWhite 基色 + 顶点色相对染色）已实现；`kelvinToRGB` / `applyLightmapPatch` 待 S4 |
 | `world/envProbe.ts` | stub | `bakeEnvironment(renderer, cfg): Texture` —— 启动时烘焙 IBL cubemap |
 | `world/water.ts` | stub | `createWater(cfg): WaterSurface` —— 单实例 Reflector 复用 + 水面 shader |
 | `world/props.ts` | stub | `buildProps(spec, cfg): PropBatches` —— 盆栽 / 泳圈 / 鸭 / 符号（实例化） |
-| `world/s1Slab.ts` | 临时夹具 | `createS1Slab(cfg): Mesh` —— 2 m 细分白板，S1 读数基线；**S3 由 builders 取代后删除** |
 | `fx/pipeline.ts` | done（S1） | `createPipeline(renderer, scene, camera, cfg, tier): Pipeline` —— HalfFloat + 显式 samples 的 RT → RenderPass → DreamDiffusionPass → UnrealBloomPass → OutputPass；主 pass 读数在 RenderPass 之后单独快照 |
 | `fx/DreamDiffusionPass.ts` | done（S1） | `createDreamDiffusionPass(cfg): ShaderPass` —— 单 pass：扩散 / 色差 / 颗粒 / 暗角 / 白平衡，强度全 uniform |
 | `fx/lightShafts.ts` | stub | `createLightShafts(cfg): LightShafts` —— 天窗光柱 quad（additive，≤6/tile） |
@@ -90,5 +91,6 @@ Recursive Familiar/
 5. 烘焙值上限 ≤ 1.0，正好落在 bloom 阈值之下；bloom 阈值在线性域 ≥ 1.0。
 6. 真实光源总数恒定 ≤ 3 且启动后全部存在；`shadowMap` 全程关闭。
 7. 全场只允许 1 个 `Reflector`；反射相机只渲染结构层。
-8. `camera.far` 恒定 90 m（< 周期 128 m），雾能见距离 60 m。
+8. `camera.far` 恒定 90 m（< 周期 128 m），雾能见距离 60 m；**邻域重建半径取雾能见距离**（60 < 周期/2 = 64 → 最多 2×2 个 tile）。
+9. origin rebase 只平移相机：tile 偏移由相机坐标推出，不另记原点账（否则会多减一次）。
 9. 后处理链固定为 RenderPass → DreamDiffusion → Bloom → Output，不新增全屏 pass。

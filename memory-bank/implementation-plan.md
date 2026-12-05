@@ -8,7 +8,7 @@
 | S0 | 仓库骨架 + `AGENT.md` + 锁版本 + 截图工具链 | 根配置、`AGENT.md`、`memory-bank/`、`src/**`（仅 stub）、`scripts/shot.mjs` | `npm run dev` 起得来；文件树齐全；`main.ts` 无业务逻辑；`three` 版本 = `0.187.0`；`npm run typecheck` / `build` 通过；`npm run shot` 在独显上出帧 | done |
 | S1 | 空场景：色板 / 雾 / 曝光 / 一块细分白板 | `core/Engine.ts`、`core/dreamConfig.ts`、`fx/pipeline.ts`、`fx/DreamDiffusionPass.ts`、`shaders/dreamDiffusion.frag.glsl`、`core/verify.ts`、`world/s1Slab.ts`（S3 删除）、`debug/inspector.ts`（measure 钩子）、`main.ts` | 截图无渲染器默认背景、无 GridHelper、远景泛白消失；`verify()` 在当前时间档的 `meanLuma` 区间内、`pureWhiteRatio < 8%`；`OrbitControls` 零引用 | done |
 | S2 | `moduleSpec` + `validate`（纯数据，无渲染） | `world/moduleSpec.ts`、`world/validate.ts`、`core/dreamConfig.ts`、`scripts/checkS2.mjs`、`package.json`（check:s2 脚本） | `validateStructure()` 返回空数组；同 seed 两次输出逐字节一致；断言含"无悬空板、每层有水面、地面层有大池、连接不跨层、无内部竖直隔墙"；纯 Node 可跑 | done |
-| S3 | `builders` + `tileField`：平铺与邻域重建 | `world/builders.ts`、`world/tileField.ts`、`world/materials.ts`（仅结构材质） | 跨 tile 边界接缝无断线无重影；主 pass drawCalls ≤ 60；连飞 200 个 tile 后 `renderer.info.memory.geometries` 不增长；p95 无尖峰 | todo |
+| S3 | `builders` + `tileField`：平铺与邻域重建 | `world/builders.ts`、`world/tileField.ts`、`world/materials.ts`（仅结构材质）、`src/main.ts`、`src/debug/inspector.ts`、`scripts/browser.mjs`、`scripts/shot.mjs`、`scripts/stressS3.mjs`、`package.json`；**删除** `src/world/s1Slab.ts` | 跨 tile 边界接缝无断线无重影；主 pass drawCalls ≤ 60；连飞 200 个 tile 后 `renderer.info.memory.geometries` 不增长；p95 无尖峰 | done |
 | S4 | 瓷砖材质 + 世界锚定 UV + IBL + 双通道顶点烘焙 | `world/materials.ts`、`world/envProbe.ts`、`world/lightBake.ts` | 掠射角贴地飞不闪噪；灯下/板角有明显亮度梯度；`day`/`lamp` 两通道能分别置 0 且各自产生可见变化；无外部资源请求；关掉烘焙的对照截图能看出差距 | todo |
 | S5 | 泳池与水面：单 Reflector + Fresnel + 池底 caustics | `world/water.ts`、`shaders/water.frag.glsl`、`shaders/caustics.frag.glsl` | 全场同时只有 1 个镜像实例；倒影里能认出上层楼板；medium 档关闭后仍有可读水面；镜像 pass drawCalls 单列可读 | todo |
 | S6 | 天窗自然光 + 灯带批次 + 装饰/符号实例化 | `world/builders.ts`（灯/玻璃/道具批）、`world/props.ts`、`fx/lightShafts.ts` | 顶层天窗有条形亮面与 ≤6 个光柱 quad；同符号每 tile ≤2 次；灯带泛光但板缝仍清晰 | todo |
@@ -19,7 +19,7 @@
 
 ## 当前步骤
 
-**S3**（`builders` + `tileField`：平铺与邻域重建）。
+**S4**（瓷砖材质 + 世界锚定 UV + IBL + 双通道顶点烘焙）。
 
 ## 每轮 Prompt 模板
 
