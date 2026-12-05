@@ -167,8 +167,8 @@ try {
     const report = await page.evaluate(
       (d, l) => {
         const rf = window.__RF;
-        rf.materials.uniforms.uDayGain.value = d;
-        rf.materials.uniforms.uLampGain.value = l;
+        // S9 之后两个通道由 lightRig 持有：验收用 setManual 直接指定（等价于把时间与灯光滑块拨到某个值）
+        rf.lightRig.setManual({ dayGain: d, lampGain: l });
         const m = rf.measure();
         return {
           meanLuma: Number(m.meanLuma.toFixed(4)),
@@ -190,9 +190,7 @@ try {
   const lampOff = await channel('bake-lamp0', 1, 0);
   const bakeOff = await channel('bake-off', 0, 0);
   await page.evaluate(() => {
-    const rf = window.__RF;
-    rf.materials.uniforms.uDayGain.value = 1;
-    rf.materials.uniforms.uLampGain.value = rf.cfg.lighting.lamp.default;
+    window.__RF.lightRig.setManual(null);
   });
 
   // ── 帧时间（静态机位；注意本机电源状态）──

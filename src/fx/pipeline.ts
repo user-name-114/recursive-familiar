@@ -32,6 +32,10 @@ export interface Pipeline {
    */
   attachMirror(counter: MirrorCounter | null): void;
   setChapter(chapter: Chapter): void;
+  /** 时间白平衡（线性域每通道增益，SPEC §2.8 / §2.9）：只写 uniform。 */
+  setWhiteBalance(r: number, g: number, b: number): void;
+  /** 运行期降级：换 MSAA samples 与 bloom 分辨率（重建 render target，不碰材质 → programCount 不变）。 */
+  setQuality(next: { msaa: number; bloomHalfRes: boolean }): void;
   resize(width: number, height: number): void;
   render(dt: number): void;
 }
@@ -95,6 +99,15 @@ export function createPipeline(
   const uniforms = diffusion.uniforms as unknown as Record<string, { value: unknown }>;
   const resolution = uniforms.uResolution!.value as THREE.Vector2;
 
+  // bloom 分辨率：composer.setSize 会把它一起放大，这里按档位覆盖回去
+  let bloomHalfRes: boolean = preset.bloomHalfRes;
+  const applyBloomSize = (): void => {
+    const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+    const k = bloomHalfRes ? 0.5 : 1;
+    bloom.setSize(Math.max(1, size.x * k), Math.max(1, size.y * k));
+  };
+  applyBloomSize();
+
   let time = 0;
   let postStrength: number = cfg.chapters.curves.ARRIVAL.post;
   let postTarget: number = postStrength;
@@ -108,11 +121,27 @@ export function createPipeline(
     setChapter(chapter: Chapter) {
       postTarget = cfg.chapters.curves[chapter].post;
     },
+    setWhiteBalance(r: number, g: number, b: number) {
+      (uniforms.uWhiteBalance!.value as THREE.Vector3).set(r, g, b);
+    },
+    setQuality(next: { msaa: number; bloomHalfRes: boolean }) {
+      bloomHalfRes = next.bloomHalfRes;
+      const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+      composer.reset(
+        new THREE.WebGLRenderTarget(size.x, size.y, {
+          type: THREE.HalfFloatType,
+          samples: next.msaa,
+          storeMultisampledColorBuffer: false,
+        }),
+      );
+      applyBloomSize();
+    },
     resize(width: number, height: number) {
       composer.setPixelRatio(renderer.getPixelRatio());
       composer.setSize(width, height);
       const size = renderer.getDrawingBufferSize(new THREE.Vector2());
       resolution.copy(size);
+      applyBloomSize();
     },
     render(dt: number) {
       // autoReset = false 时必须手动 reset，否则读数只反映最后一个 pass。

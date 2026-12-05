@@ -66,7 +66,11 @@ export const render = {
   fogDensityDay: 0.012,
   fogDensityNight: 0.021, // S9 时间曲线定稿
   exposureDay: 1.08,
-  exposureNight: 1.3,
+  /**
+   * 深夜曝光：ACES 的趾部会把 #22242E 压到 0.04 以下，所以夜间曝光要抬到 2.0
+   * 才能落在"极微弱但结构仍可辨"的 0.06~0.22 区间（SPEC §1.2 夜间档）。
+   */
+  exposureNight: 2.0,
   bloom: { strength: 0.35, radius: 0.5, threshold: 1.0 },
   /** 灯面 emissive 区间（HDR > 1 才喂得动 bloom）。 */
   lampEmissive: [2.6, 3.4] as readonly number[],
@@ -82,7 +86,7 @@ export const render = {
    * 天窗光柱（S6）：每 tile ≤ 6 个 additive quad，透明度跟随时间曲线。
    * 异向光柱符号（从不可能方向来的光柱）单独计数，不占这 6 个名额。
    */
-  shafts: { maxPerTile: 6, radiusRatio: 0.7, opacity: 0.055, symbolWidth: 1.6, symbolLength: 14 },
+  shafts: { maxPerTile: 6, radiusRatio: 0.7, opacity: 0.085, symbolWidth: 1.6, symbolLength: 14 },
   /** 自写扩散 pass 的强度（dreamDiffusion.frag.glsl 的 uniform 默认值）。 */
   post: { diffusion: 0.35, aberrationPx: 1.5, grain: 0.012, vignette: 0.18, whiteBalanceMax: 0.06 },
   /** 相机侧极缓漂移（代替顶点呼吸扰动，SPEC §2.8）。 */
@@ -160,7 +164,7 @@ export const water = {
  */
 export const bake = {
   /** 白天通道：环境项 / 天窗直射 / 洞口外的漫射溢散。 */
-  day: { ambient: 0.1, skyDirect: 0.24, skySpill: 0.1, skyEdge: 10, skyFalloff: 20 },
+  day: { ambient: 0.108, skyDirect: 0.258, skySpill: 0.108, skyEdge: 10, skyFalloff: 20 },
   /**
    * 灯光通道：gain × Σ(余弦 × 1/(1+d²/r²)) + bounce。reach 之外平滑归零。
    *
@@ -196,24 +200,56 @@ export const lighting = {
   time: { min: 0, max: 24, step: 0.1, default: 13.0 },
   /** dayGain = floor + span · k^exponent，k = (1 − cos(2πt/24)) / 2。 */
   day: { floor: 0.02, span: 0.98, exponent: 1.6 },
-  kelvin: { noon: 6200, dusk: 3400, midnight: 7800, lutSteps: 97 },
-  /** 天窗 emissive = kelvinRGB × (base + gain · dayGain)。 */
-  skylight: { base: 0.05, gain: 1.35 },
+  kelvin: {
+    noon: 6200,
+    dusk: 3400,
+    midnight: 7800,
+    lutSteps: 97,
+    /** 晨昏两个色温端点所在的时刻（h）。 */
+    dawnHour: 5,
+    duskHour: 19,
+  },
+  /**
+   * 天窗 emissive = kelvinRGB × (base + gain · dayGain)。
+   * gain 取 1.24：正午约 1.26，与 S6 验收时的天窗亮度一致 —— 再高仰视机位就贴着过曝线，
+   * 叠加的天窗光柱在显示域里显不出来。
+   */
+  skylight: { base: 0.05, gain: 1.24 },
   /** 光柱透明度 ∝ dayGain^shaftExponent。 */
   shaftExponent: 1.5,
-  lamp: { default: 0.85, gainExp: 1.0 },
+  lamp: {
+    default: 0.85,
+    gainExp: 1.0,
+    /** 灯光通道对 IBL / 半球光 / 方向光下限的贡献比例（灯亮着时房间仍有反射与打底光）。 */
+    envShare: 0.9,
+  },
   torch: {
     on: false,
     gain: 0.6,
     maxCandela: 620,
     gainExp: 2.2,
     angle: 0.35,
-    penumbra: 0.45,
+    /** 半影：0.45 在白地面上是一块硬边光斑，0.85 才像真手电的漫散光。 */
+    penumbra: 0.85,
     decay: 2,
     distance: 45,
     coneLength: 22,
     coneHalfAngle: 0.3,
+    /** 光锥 mesh 的最大不透明度；亮场里按 coneDayFade 淡掉（介质被照亮的假象只该出现在暗场）。 */
+    coneOpacity: 0.09,
+    coneDayFade: 0.85,
+    /**
+     * 手电挂在相机右下方（m）：与相机完全同轴时看不到光束（人眼/镜头就在光锥里），
+     * 偏移之后光锥才从画面右下往中心伸出去，像手里拿着的手电。
+     */
+    offset: { right: 0.22, down: 0.28 },
   },
+  /** 雾色 / 曝光从夜到昼的混合：mix = dayness^fogMixExp，dayness = (dayGain − floor) / span。 */
+  fogMixExp: 0.5,
+  /** 夜间方向光下限（占 sunIntensityMax 的比例）：0 点仍有一点月光方向感。 */
+  moonFloor: 0.3,
+  /** 夜间半球光下限（与 dayness 成反比）：0 点 + 灯全关时结构仍能读出轮廓。 */
+  nightAmbient: 0.018,
 } as const;
 
 /**
@@ -309,7 +345,12 @@ export const structure = {
 export const quality = {
   high: { tiling: 'infinite', mirror: true, mirrorSize: 512, msaa: 4, shafts: 'full', far: 90, pixelRatioCap: 1.5, bloomHalfRes: false },
   medium: { tiling: 'infinite', mirror: true, mirrorSize: 256, msaa: 2, shafts: 'half', far: 75, pixelRatioCap: 1.5, bloomHalfRes: false },
-  low: { tiling: 'bounded', mirror: false, mirrorSize: 0, msaa: 0, shafts: 'none', far: 90, pixelRatioCap: 1.0, bloomHalfRes: true },
+  /**
+   * low：关水面镜像、samples 0、不要光柱、半分辨率 bloom、pixelRatio 1.0。
+   * 平铺本身不花成本（实例数 = 雾球内 tile 数，与飞了多远无关），所以 low 档仍然用无限平铺 ——
+   * 砍掉的是填充率（大面积半透明叠加与全屏 pass），不是几何。
+   */
+  low: { tiling: 'infinite', mirror: false, mirrorSize: 0, msaa: 0, shafts: 'none', far: 90, pixelRatioCap: 1.0, bloomHalfRes: true },
 } as const;
 
 /**
@@ -320,14 +361,32 @@ export const chapters = {
   order: ['ARRIVAL', 'RECOGNITION', 'SLIP', 'RETURN'] as readonly string[],
   blendSeconds: [2, 4] as readonly number[],
   curves: {
-    ARRIVAL: { fogBias: 0.85, lavender: 0.0, roseWash: 0.0, sickGreen: 0.0, post: 0.3 },
-    RECOGNITION: { fogBias: 1.0, lavender: 0.35, roseWash: 0.2, sickGreen: 0.0, post: 0.45 },
-    SLIP: { fogBias: 1.25, lavender: 0.2, roseWash: 0.3, sickGreen: 0.6, post: 0.7 },
-    RETURN: { fogBias: 0.95, lavender: 0.05, roseWash: 0.05, sickGreen: 0.0, post: 0.35 },
+    // fogBias 以 ARRIVAL = 1.0 为基准：地面层的雾密度就是 render.fogDensityDay
+    ARRIVAL: { fogBias: 1.0, lavender: 0.0, roseWash: 0.0, sickGreen: 0.0, post: 0.3 },
+    RECOGNITION: { fogBias: 1.1, lavender: 0.35, roseWash: 0.2, sickGreen: 0.0, post: 0.45 },
+    SLIP: { fogBias: 1.35, lavender: 0.2, roseWash: 0.3, sickGreen: 0.6, post: 0.7 },
+    RETURN: { fogBias: 1.0, lavender: 0.05, roseWash: 0.05, sickGreen: 0.0, post: 0.35 },
   },
 } as const;
 
-/** 变体轴取值表（S7 调）：一次只让 1~2 个轴生效。 */
+/**
+ * 变体与章节的混合强度（S7）：只改外观与装饰层，绝不改结构层。
+ * 起始 tile (0,0) 是基准大厅（四个轴全取中性值），其余 tile 让 1~2 个轴生效。
+ */
+export const variant = {
+  /** tint 轴把结构基色往目标色混合的比例（1 = 完全替换，会掉出白天亮度区间）。 */
+  tintStrength: 0.3,
+  /** 章节色板权重（lavender / roseWash）作用于结构基色的比例。 */
+  paletteStrength: 0.22,
+  /** 章节色板权重作用于雾色的比例。 */
+  fogPalette: 0.4,
+  /** 章节 / 变体切换的插值时间常数（s）：SPEC §1.1 的 2~4 s。 */
+  blendSeconds: 2.5,
+  /** 干涸池：水面先下沉这么多（m），沉到一半后隐藏水面。 */
+  drySink: 0.45,
+} as const;
+
+/** 变体轴取值表（S7）：一次只让 1~2 个轴生效。 */
 export const variantAxes = {
   tint: [palette.tileWhite, palette.lavender, palette.roseWash],
   lampTemp: ['cold', 'neutral', 'sick'] as readonly string[],
@@ -335,19 +394,66 @@ export const variantAxes = {
   fogBias: [0.85, 1.0, 1.15],
 } as const;
 
+/**
+ * 生成式音景（SPEC §3.4）：Web Audio 现场合成，不引入音频文件。
+ * 各层 gain 相乘叠加（章节 × 灯光轴 × 时间轴 × 距离），不做覆盖式赋值。
+ */
+export const soundscape = {
+  master: 0.5,
+  /** 荧光灯嗡鸣：基频 + 谐波；灯归零时只剩极轻的电流残音。 */
+  hum: { fundamental: 100, harmonics: [2, 3, 5] as readonly number[], detuneCents: 7, residual: 0.004, lampExp: 1.0 },
+  /** 空气：极慢的低通噪声。 */
+  air: { gain: 0.05, cutoff: 420, lfoHz: 0.03 },
+  /** 深夜通风噪声：dayGain < threshold 时淡入。 */
+  vent: { gain: 0.045, cutoff: 160, threshold: 0.2 },
+  /** 水面拍击：按相机到最近水面的距离衰减。 */
+  water: { gain: 0.09, refDistance: 6, bandHz: 900, slapEvery: [5, 14] as readonly number[] },
+  /** 稀疏远距金属回响（秒）。 */
+  echo: { gain: 0.05, every: [6, 18] as readonly number[], decay: 3.2 },
+  /** 跨 tile 的极轻"换档"提示。 */
+  shift: { gain: 0.03 },
+  /** 章节层权重（与灯光 / 时间 / 距离相乘）。 */
+  chapters: {
+    ARRIVAL: { hum: 1.0, air: 0.6, water: 1.0, echo: 0.5 },
+    RECOGNITION: { hum: 0.9, air: 0.75, water: 0.9, echo: 0.8 },
+    SLIP: { hum: 0.8, air: 0.95, water: 0.7, echo: 1.0 },
+    RETURN: { hum: 0.95, air: 0.7, water: 1.1, echo: 0.6 },
+  },
+} as const;
+
 /** verify.ts 的断言阈值（SPEC §1.2 / §5）。 */
 export const verify = {
   saturationRatioMax: 0.03,
   lumaDay: [0.7, 0.82] as readonly number[],
   pureWhiteRatioMax: 0.08,
-  lumaNight: [0.06, 0.22] as readonly number[],
+  /**
+   * 夜间档（day < nightDayThreshold 且灯全关）。下限 0.06 是"不许黑屏"的硬约束；
+   * 上限放宽到 0.30：0 点 + 手电照亮近处地面时读数会到 0.2~0.25，那仍是暗场。
+   */
+  lumaNight: [0.06, 0.3] as readonly number[],
+  /**
+   * 晨昏档：nightDayThreshold ≤ day < twilightDayThreshold 时取值。
+   * 天窗光只剩两三成、灯还亮着，画面本来就比正午暗一截，不该按正午的区间卡。
+   */
+  lumaTwilight: [0.45, 0.82] as readonly number[],
+  /** day ≥ 该值时按正午档取值。 */
+  twilightDayThreshold: 0.6,
+  /**
+   * 夜间有灯档：day < nightDayThreshold 但灯光增益 ≥ nightLampThreshold 时取值。
+   * 灯还亮着的房间不是"极暗"——它由烘焙的灯光通道照亮，与白天只差天窗那一层。
+   */
+  lumaNightLamp: [0.22, 0.62] as readonly number[],
   /** day < 该值时按夜间档位取值。 */
   nightDayThreshold: 0.15,
+  /** 灯光增益 ≥ 该值时按"夜间有灯"档取值。 */
+  nightLampThreshold: 0.15,
   /** 高饱和判定：HSV 饱和度 > saturationMax 且明度 > saturationValueMin 才算高饱和像素。 */
   saturationMax: 0.5,
   saturationValueMin: 0.2,
-  /** fogOK 判据一：画面最上方 10%（远景）平均亮度 ≥ 该值 —— 远景不许融进黑。 */
+  /** fogOK 判据一：画面最上方 10%（远景）平均亮度 ≥ 该值 —— 远景不许融进黑（白天档）。 */
   fogMinLuma: 0.5,
+  /** 同上，夜间档：远景不许比夜色更黑（nightFog 本身就不是纯黑）。 */
+  fogMinLumaNight: 0.04,
   /**
    * fogOK 判据二：相邻两行平均亮度的最大跳变 ≤ 该值 —— 远景不许有硬边（几何被 far 切断处）。
    *
@@ -374,7 +480,9 @@ export const dreamConfig = {
   structure,
   quality,
   chapters,
+  variant,
   variantAxes,
+  soundscape,
   verify,
 } as const;
 

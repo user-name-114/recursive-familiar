@@ -34,6 +34,12 @@ export interface MirrorStats {
   triangles: number;
 }
 
+export interface MirrorHook {
+  /** poolY = 当前镜像池的水面世界高度。 */
+  before(poolY: number): void;
+  after(): void;
+}
+
 export interface WaterTarget {
   poolId: number;
   layer: number;
@@ -59,10 +65,19 @@ export interface WaterSurface {
   /** 每帧调用：同步 tile 偏移、选最近的池、写时间与雾。 */
   update(camPos: THREE.Vector3, tiles: readonly TileRef[], time: number): void;
   setMirrorEnabled(enabled: boolean): void;
+  /** 变体 waterLevel 轴：水面整体升降（m）；dry = 干涸（隐藏水面，露出池底瓷砖）。 */
+  setLevel(offset: number, dry: boolean): void;
+  /**
+   * 镜像 pass 的前后钩子（S9 的手电用）：before 收到当前镜像池的水面高度，
+   * 可以把手电灯位沿该水面做 Y 镜像；after 必须把状态还原。
+   */
+  setMirrorHook(hook: MirrorHook | null): void;
   readonly mirror: MirrorStats;
   readonly mirrorEnabled: boolean;
   /** 当前镜像实例挂在哪个池上（调试读数）。 */
   readonly target: WaterTarget | null;
+  /** 相机到最近水面的加权距离（m）：音景的水声层按它衰减。 */
+  readonly nearestDistance: number;
   /** 场景里的 Reflector 实例数（验收断言用：必须恒为 1）。 */
   countReflectors(): number;
   dispose(): void;
@@ -364,7 +379,10 @@ export function createWater(options: WaterOptions): WaterSurface {
     ): void {
       const calls0 = renderer.info.render.calls;
       const triangles0 = renderer.info.render.triangles;
+      const poolY = reflector ? reflector.position.y : 0;
+      mirrorHook?.before(poolY);
       base.call(this, renderer, target, cam, geo, mat, group);
+      mirrorHook?.after();
       mirror.calls += renderer.info.render.calls - calls0;
       mirror.triangles += renderer.info.render.triangles - triangles0;
     };
@@ -376,6 +394,10 @@ export function createWater(options: WaterOptions): WaterSurface {
   }
 
   let current: { pool: PoolSpec; tx: number; tz: number } | null = null;
+  let level = 0;
+  let dry = false;
+  let mirrorHook: MirrorHook | null = null;
+  let nearest = Number.POSITIVE_INFINITY;
   const offset = new THREE.Matrix4();
 
   const place = (pool: PoolSpec, tx: number, tz: number): void => {
@@ -384,22 +406,25 @@ export function createWater(options: WaterOptions): WaterSurface {
     const oz = tz * period;
     if (pool.round) {
       if (reflector.geometry !== discGeometry) reflector.geometry = discGeometry;
-      reflector.position.set(pool.round.x + ox, pool.waterY, pool.round.z + oz);
+      reflector.position.set(pool.round.x + ox, pool.waterY + level, pool.round.z + oz);
       reflector.scale.set(pool.round.r, pool.round.r, 1);
     } else {
       if (reflector.geometry !== rectGeometry) reflector.geometry = rectGeometry;
       const b = pool.bounds;
       const wall = poolWall(pool, cfg);
-      reflector.position.set((b.x0 + b.x1) / 2 + ox, pool.waterY, (b.z0 + b.z1) / 2 + oz);
+      reflector.position.set((b.x0 + b.x1) / 2 + ox, pool.waterY + level, (b.z0 + b.z1) / 2 + oz);
       reflector.scale.set(b.x1 - b.x0 - 2 * wall, b.z1 - b.z0 - 2 * wall, 1);
     }
-    mirrorUniforms.uDepth.value = Math.max(0, pool.waterY - pool.floorY);
+    mirrorUniforms.uDepth.value = Math.max(0, pool.waterY + level - pool.floorY);
   };
 
   return {
     mirror,
     get mirrorEnabled(): boolean {
       return reflector !== null && mirrorOn;
+    },
+    get nearestDistance(): number {
+      return nearest;
     },
     get target(): WaterTarget | null {
       if (!current) return null;
@@ -414,7 +439,17 @@ export function createWater(options: WaterOptions): WaterSurface {
     setMirrorEnabled(enabled: boolean): void {
       if (!reflector) return;
       mirrorOn = enabled;
-      reflector.visible = enabled;
+      reflector.visible = enabled && !dry;
+    },
+    setMirrorHook(hook: MirrorHook | null): void {
+      mirrorHook = hook;
+    },
+    setLevel(next: number, isDry: boolean): void {
+      level = next;
+      dry = isDry;
+      field.position.y = next;
+      field.visible = !isDry;
+      if (reflector) reflector.visible = mirrorOn && !isDry;
     },
     countReflectors(): number {
       let count = 0;
@@ -451,7 +486,6 @@ export function createWater(options: WaterOptions): WaterSurface {
       }
 
       // 3. 唯一镜像实例跟到最近的池（带滞回，避免在两个等距的池之间来回跳）
-      if (!reflector || !mirrorOn) return;
       let best: { pool: PoolSpec; tx: number; tz: number; d: number } | null = null;
       let currentDistance = Number.POSITIVE_INFINITY;
       let currentAlive = false;
@@ -467,7 +501,8 @@ export function createWater(options: WaterOptions): WaterSurface {
           if (!best || d < best.d) best = { pool, tx: tile.tx, tz: tile.tz, d };
         }
       }
-      if (!best) return;
+      nearest = best ? best.d : Number.POSITIVE_INFINITY;
+      if (!reflector || !mirrorOn || dry || !best) return;
       if (!current || !currentAlive || best.d < currentDistance - cfg.water.hysteresis) {
         current = { pool: best.pool, tx: best.tx, tz: best.tz };
       }

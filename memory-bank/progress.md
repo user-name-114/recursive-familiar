@@ -651,3 +651,160 @@ frameMs s4 4.2 / 4.4 / 4.6   s5 4.1 / 4.7 / 4.8   s6 4.2 / 4.5 / 4.7
 5. `quality` 档位里的 `tiling: 'bounded'` 与 `shafts: 'half' / 'none'` 还没接线（S8）。
 6. 帧时间随电源状态波动明显：未插电时同一套压力测试出现过 p95 15 ms 的读数；上表是插电后重跑的结果。
 
+---
+
+## S7 飞行 / 章节 / 变体（done，碰撞暂缓）
+
+日期：2026-12-05
+
+### 验收读数（`npm run check:s7`，19/19）
+
+```
+ground     ARRIVAL     tile(0,0)  luma 0.7814  pureWhite 0.0012  programs 19  drawCalls 15  triangles 332,402
+mid        RECOGNITION tile(0,0)  luma 0.7923  pureWhite 0.0008  programs 19  drawCalls 15  triangles 332,402
+neighbour  ARRIVAL     tile(1,0)  luma 0.7868  pureWhite 0       tint #E9C9D6  lampTemp sick  active [lampTemp, tint]
+变体扫描   48 tile 同一基准机位  luma 0.7544 ~ 0.7827  pureWhiteMax 0.0012
+           有水 40 tile 三角形恒 332,402（1 种）  干涸 8 tile 最大 331,442  oddTiles []
+```
+
+### 本轮改动
+
+- `control/flight.ts`：yaw 110°/s + 120 ms 平滑、pitch 钳制 ±85°、推进 6 m/s（Shift 18 m/s）、0.25 s ramp；`keydown` 对方向键与空格 `preventDefault()`。
+- `control/chapters.ts`：章节由相机高度带 + 已穿越 tile 数决定（`heightBand` / `chapterAt`）。
+- `control/idle.ts`：空闲进入 / 任意输入退出。
+- `control/atmosphere.ts`：章节色板权重 + 变体四轴的插值器（2.5 s）；不再直接写 `scene.fog`，雾改由 lightRig 合成。
+- `world/variant.ts`：`variantAt(tx, tz, seed)` 四轴 `tint / lampTemp / waterLevel / fogBias`；原点 tile (0,0) 为基准大厅。
+- `scripts/checkS7.mjs` + `package.json` 的 `check:s7`。
+
+### 自查与修正（留档）
+
+1. **`measure()` 不同步 tile 邻域会给出假读数**：跨 tile 读数取自旧邻域（neighbour meanLuma 0.8748 是假读数）。
+   抽出 `syncWorld(force)` 供主循环与 `measure()` 共用，`lookAt` 同步变体与章节。
+2. **变体不能改结构**：扫描断言同一机位三角形数在所有 tile 上一致（干涸 tile 少 960 = 水面 + 镜像）。
+
+### 偏差与遗留
+
+1. 碰撞按作者要求暂缓：`control/collision.ts` 仍为 stub，`main.ts` 不导入；相机可穿板穿柱、飞出屋顶。
+2. 装饰与符号的选点来自结构层锚点，不随变体改变（变体只动四个外观轴）。
+
+---
+
+## S8 音景 + 三档降级 + verify 补齐（done）
+
+日期：2026-12-05
+
+### 验收读数（`npm run check:s8`，30 项断言全过）
+
+```
+high    luma 0.7813 pass  programs 19  drawCalls 15  triangles 332,402  mirror on   shafts 6+1  far 90  p50 4.2 / p95 4.5 / worst 4.8
+medium  luma 0.7836 pass  programs 19  drawCalls 15  triangles 332,390  mirror on   shafts 3+1  far 75  p50 4.2 / p95 4.5 / worst 4.7
+low     luma 0.7781 pass  programs 17  drawCalls 14  triangles 332,374  mirror off  shafts 0    far 90  p50 4.2 / p95 4.5 / worst 4.9
+0.5 缩放窗口  luma 0.782 pass  pixelRatio 0.5  p50 4.2 / p95 4.5 / worst 4.6
+移动端 UA     tier low  luma 0.7666 pass
+音景  灯 0.85 → hum 0.85 / air 0.515 / vent 0 / water 0.123     灯 0 → hum 0
+      0 点 → vent 0.972     贴水 water 0.978 vs 远水 0.257     跨 tile 后 air 0.522
+自动降级  high → medium → low   programs 19 → 19 → 19
+```
+
+### 本轮改动
+
+- `audio/soundscape.ts`（新建）：六层 hum / air / vent / water / echo / shift；mulberry32 确定性 PRNG；各层增益相乘叠加；master → `DynamicsCompressorNode`；无 Web Audio 时返回 no-op。
+- `core/Quality.ts`：`detectQuality` 返回 `{ tier, auto }`、`FRAME_BUDGET_MS`、`createAutoDegrade`（2 s 窗口 p95 超预算降一档、只降不升、3 s 启动冷却、`simulate()` 供验收）。
+- `core/verify.ts`：亮度四档 + `lumaBand`；`drawCallsOK` / `trianglesOK` / `structureViolations` 全进 `pass`；夜间不套用 seamStep 判据。
+- `fx/lightShafts.ts` 支持 `tier`（full / half / none）与 `setEnabled`；`fx/pipeline.ts` 新增 `setQuality`；`Engine.setPixelRatioCap`。
+- `core/dreamConfig.ts`：`quality.low.tiling` 改为 `'infinite'`（平铺不花成本，砍的是填充率）；新增 `soundscape` 配置块。
+
+---
+
+## S9 照明参数链：时间 / 灯光 / 手电（done）
+
+日期：2026-12-05
+
+### 验收读数（`npm run check:s9`，18/18）
+
+```
+曲线   dayFactor(0) = 0.02（最小）  dayFactor(12) = 1.0（最大）  kelvin 3400 ~ 7800（正午 6200 / 0 点 7800 / 5 点与 19 点 3400）
+noon          luma 0.7817 pass  band 0.70~0.82  day 0.9734  exposure 1.105
+noon + 灯 0   luma 0.7077 pass  layerGain 全 0  bakeLampGain 0
+dusk          luma 0.6844 pass  band 0.45~0.82  day 0.2202  exposure 1.296
+dawn          luma 0.7157 pass  band 0.45~0.82  day 0.3433  exposure 1.296
+night + 灯    luma 0.5417 pass  band 0.22~0.62  day 0.02    exposure 1.296
+night 暗      luma 0.0919 pass  band 0.06~0.30  day 0.02    exposure 2.0
+night + 手电  luma 0.1461 pass  201.5 cd        night + 手电满  luma 0.2024 pass  620 cd
+光源数恒 3   torch.visible 恒 true   programs 恒 19
+拖滑块 3 s   722 帧  p50 4.2 / p95 4.5 / worst 6.9   programs 19 → 19
+焦点陷阱      change / pointerup 后 activeElement 已 blur   方向键仍转视角（yaw 0 → 0.757）
+```
+
+### 本轮改动
+
+- `fx/lightRig.ts`（重写）：`dayFactor` / `kelvinAt` 纯函数 + kelvin LUT；`createLightRig(scene, materials, cfg, options)`（setTime / setLamp / setTorch / setTorchGain / setManual / update / snapshot）；
+  雾与曝光合成（章节偏置 × 时间端点）；曝光补偿跟随实际光照水平 `max(dayness, lampGain × 0.9)`；时间白平衡（线性域 ±6%，按 dayness 缩放）；
+  常驻 SpotLight（关闭 = intensity 0）；手电挂在相机右下（偏移 0.22 / 0.28）；水面镜像钩子（镜像 pass 前把灯位沿水面 Y 镜像、渲完还原）。
+- `fx/torchCone.ts`（重写）：开口圆锥 + 逐三角形法线 + 掠射角淡出 + 纵向渐变；**始终 visible**（不透明度 0）。
+- `ui/panel.ts`（新建）：4 个 DOM 控件、Tab 展开/收起、靠近左下角显现、5 s 淡到 0.25、change / pointerup 后 `blur()`；`createHint` 首屏提示。
+- `world/luminaires.ts` 新增 `skyColor` / `fixtureColor`；`world/water.ts` 新增 `setMirrorHook` 与 `nearestDistance`；`control/atmosphere.ts` 改由 lightRig 合成雾。
+- `scripts/checkS4.mjs` / `checkS6.mjs` / `probe.mjs` 改用 `rf.lightRig.setManual({...})` 驱动（直接写 uniform 会被参数链每帧覆盖）。
+
+### 自查与修正（留档）
+
+1. **光锥按不透明度切 `visible` 会现场编译 program**：改为始终可见、不透明度 0。
+2. **手电与相机完全同轴时看不到光束**：镜头就在光锥里，屏幕投影零面积 → 偏移到相机右下。
+3. **曝光补偿只看时间会误判**：0 点 + 灯亮时房间并不暗，改为跟随实际光照水平。
+4. **`penumbra 0.45` 在白地面上是硬边光斑**：改 0.85。
+
+---
+
+## S10 调试模式 + 演示录制（done）
+
+日期：2026-12-05
+
+### 验收读数（`npm run check:s10`，9/9）
+
+```
+F pick      duck#62 橡皮鸭  world [62, -0.15, 70]  tile (0,0)  detail { kind: duck, layer: 0, cell: "15,17" }
+G dump      160,381 bytes  columns 164  pools 23  anchors 141（可 JSON.parse）
+演示        duration 60 s  running  1.5 s 内相机移动 46.5 m
+正式路径    无 __RF 句柄、无 inspector  DOM 里只有 4 个面板 input
+```
+
+### 演示产物（`npm run demo`）
+
+| 文件 | 内容 | 读数 |
+|---|---|---|
+| `shots/demo-noon.png` | 正午对照 | luma 0.7815 |
+| `shots/demo-night-torch.png` | 0 点 + 手电对照 | luma 0.1744 |
+| `shots/demo-t05 / t15 / t25.png` | 白天档时间线 | luma 0.7538 / 0.7712 / 0.7865 pass |
+| `shots/demo-t35.png` | 夜间有灯档 | luma 0.5895 pass |
+| `shots/demo-t45 / t55.png` | 夜间档 | luma 0.2293 / 0.2417 pass |
+| `shots/demo.webm` | 60 s 演示（VP9，浏览器内 MediaRecorder） | 44.0 MB |
+
+### 本轮改动
+
+- `interaction/pick.ts`（新建）：锚点（点-射线距离）+ 柱 / 池 / 连桥 AABB 解析求交；锚点优先（盒子需近 2 m 以上才赢）；tile 列表惰性读取。
+- `debug/inspector.ts`（重写）：`installInspector`（F pick / G dump spec / P dump frame / B 结构盒线框 / N NoClip 说明 / 常驻读数一行含 programs）+ `createDemo`（60 s 关键帧时间线 + `seek`）。
+- `scripts/checkS10.mjs` / `scripts/demo.mjs` + `package.json` 的 `check:s10` / `demo`。
+
+---
+
+## 全量回归（最终配置，插电 + 均衡电源计划，RTX 4060 Laptop）
+
+日期：2026-12-05
+
+```
+check:s2    6 个 seed 全部 0 违规，同 seed 逐字节一致
+check:s4    13/13   grazing 0.7492 / pureWhite 0.001 / seam 0.0087   corner 0.7231 / 0.0002 / 0.0058
+                    shaft 0.8846（参考机位，不参与 lumaOK）   programs 19   periodShift 0.00045
+                    通道 full 0.7787 / dayOff 0.5345 / lampOff 0.7044 / bakeOff 0.0474   frameMs 4.2 / 4.4 / 4.7
+check:s5    11/11   low 档 luma 0.508 / programs 17 / 无镜像实例   frameMs 4.2 / 4.7 / 5.0
+check:s6    16/16   hero 0.7813   shaft 0.8845   ring 0.6327   plant 0.7758   lampsOff 0.7053
+                    地面 with lamps mean 0.8054   frameMs 4.2 / 4.5 / 4.7
+check:s7    19/19   见上
+check:s8    30/30   见上
+check:s9    18/18   见上
+check:s10    9/9    见上
+stress:s3   通过    200 tile / 595 帧   p50 4.2 / p95 4.5 / worst 4.8   drawCalls 16
+                    triangles 1,182,214   programs 19 → 19   geometries 17 → 17   tilesInField 4   batchCount 8
+```
+
+

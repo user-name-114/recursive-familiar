@@ -19,12 +19,16 @@ export interface LightShaftsOptions {
   scene: THREE.Scene;
   spec: ModuleSpec;
   cfg?: DreamConfig;
+  /** 质量档：'half' 只画 3 个切面，'none' 不建网格（SPEC §5 三档降级链）。 */
+  tier?: 'full' | 'half' | 'none';
 }
 
 export interface LightShafts {
   update(tiles: readonly TileRef[]): void;
   /** 光柱强度（S9 的时间曲线写这里；只改 uniform）。 */
   readonly gain: { value: number };
+  /** 运行期降级：关掉光柱（只切 visible，不 dispose → program 不重编译）。 */
+  setEnabled(enabled: boolean): void;
   /** 天窗光柱 quad 数（验收断言 ≤ 6）与异向光柱数。 */
   readonly counts: { skylight: number; symbol: number };
   dispose(): void;
@@ -92,9 +96,10 @@ export function createLightShafts(options: LightShaftsOptions): LightShafts {
   // ── 天窗光柱：六个切面围成的光筒（半径 < 天窗半径），从下往上看是一圈光、从侧面看是一根光柱 ──
   // 不能用过轴线的径向竖直面：相机站在竖井轴线上时那些面正好侧对镜头，投影成零面积。
   let skylightQuads = 0;
+  const tier = options.tier ?? 'full';
   for (const sky of spec.skylights) {
     if (!sky.round) continue;
-    const n = Math.min(shaftCfg.maxPerTile, 6);
+    const n = tier === 'half' ? 3 : Math.min(shaftCfg.maxPerTile, 6);
     const r = sky.round.r * shaftCfg.radiusRatio;
     const half = r * Math.tan(Math.PI / n);
     for (let i = 0; i < n; i++) {
@@ -162,14 +167,20 @@ export function createLightShafts(options: LightShaftsOptions): LightShafts {
   mesh.count = 0;
   mesh.frustumCulled = true;
   mesh.renderOrder = 2;
-  scene.add(mesh);
+  // 'none' 档：不进场景（顶点烘焙与细分不降级，砍的是半透明叠加的填充率）
+  if (tier !== 'none') scene.add(mesh);
 
   const offset = new THREE.Matrix4();
 
   return {
     gain,
-    counts: { skylight: skylightQuads, symbol: symbolQuads },
+    counts: { skylight: tier === 'none' ? 0 : skylightQuads, symbol: tier === 'none' ? 0 : symbolQuads },
+    setEnabled(enabled: boolean): void {
+      if (tier === 'none') return;
+      mesh.visible = enabled;
+    },
     update(tiles: readonly TileRef[]): void {
+      if (tier === 'none') return;
       let count = 0;
       for (const tile of tiles) {
         if (count >= MAX_TILES) break;
@@ -184,7 +195,7 @@ export function createLightShafts(options: LightShaftsOptions): LightShafts {
       if (fog) fogDensity.value = fog.density;
     },
     dispose(): void {
-      scene.remove(mesh);
+      if (tier !== 'none') scene.remove(mesh);
       mesh.dispose();
       geometry.dispose();
       material.dispose();

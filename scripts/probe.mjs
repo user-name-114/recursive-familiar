@@ -29,12 +29,8 @@ try {
       const m = await page.evaluate(
         (c, d, l, env, hemi, exposure) => {
           const rf = window.__RF;
-          rf.materials.uniforms.uDayGain.value = d;
-          rf.materials.uniforms.uLampGain.value = l;
-          rf.engine.scene.environmentIntensity = env;
-          rf.engine.renderer.toneMappingExposure = exposure;
-          const lights = rf.engine.scene.children.filter((o) => o.isHemisphereLight);
-          if (lights[0]) lights[0].intensity = hemi;
+          // S9 之后这些量由 lightRig 持有：扫参走 setManual（null = 恢复由滑块驱动）
+          rf.lightRig.setManual({ dayGain: d, lampGain: l, envIntensity: env, hemiIntensity: hemi, exposure });
           rf.setCamera(...c);
           rf.tileField.sync(rf.engine.camera.position, true);
           const r = rf.measure();

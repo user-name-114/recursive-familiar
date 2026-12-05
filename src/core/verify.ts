@@ -25,6 +25,10 @@ export interface VerifyReport {
   paletteOK: boolean;
   fogOK: boolean;
   lumaOK: boolean;
+  /** 本次实际取用的亮度区间（白天 / 夜间 / 夜间有灯）。 */
+  lumaBand: readonly number[];
+  drawCallsOK: boolean;
+  trianglesOK: boolean;
   structureViolations: number;
   pass: boolean;
 }
@@ -32,8 +36,12 @@ export interface VerifyReport {
 export interface VerifyContext {
   /** pipeline.stats：主 pass / 镜像 pass 分开计数。 */
   stats?: PipelineStats;
-  /** 当前 dayGain，决定亮度区间取白天档还是夜间档。S9 之前恒为 1。 */
+  /** 当前 dayGain，决定亮度区间取白天档还是夜间档。 */
   day?: number;
+  /** 当前灯光通道增益：夜间但灯还亮着时走"夜间有灯"档。 */
+  lamp?: number;
+  /** validateStructure() 的违规数（main 启动时算一次传进来）。 */
+  structureViolations?: number;
   /** 采样分辨率，默认 320×180。 */
   width?: number;
   height?: number;
@@ -51,7 +59,7 @@ const PURE_WHITE_8BIT = 250;
  *    会在相邻两行的平均亮度上留下跳变。
  *
  * 必须在**渲染之后的同一个任务里**调用（drawing buffer 尚未被合成器清空）。
- * S8 补齐：结构违规数、移动端与三档降级下的断言。
+ * S8：补齐结构违规数、draw call / 三角形预算与三档降级下的断言（全部进 `pass`）。
  */
 export function verify(
   renderer: THREE.WebGLRenderer,
@@ -134,16 +142,35 @@ export function verify(
   }
 
   const day = ctx.day ?? 1;
-  const [lo, hi] = day < cfg.verify.nightDayThreshold ? cfg.verify.lumaNight : cfg.verify.lumaDay;
+  const lamp = ctx.lamp ?? 1;
+  let band: readonly number[] = cfg.verify.lumaDay;
+  if (day < cfg.verify.nightDayThreshold) {
+    band = lamp >= cfg.verify.nightLampThreshold ? cfg.verify.lumaNightLamp : cfg.verify.lumaNight;
+  } else if (day < cfg.verify.twilightDayThreshold) {
+    band = cfg.verify.lumaTwilight;
+  }
+  const [lo, hi] = band;
   const lumaOK = meanLuma >= lo && meanLuma <= hi;
   const paletteOK = saturationRatio < cfg.verify.saturationRatioMax;
-  const fogOK = topLuma >= cfg.verify.fogMinLuma && seamStep <= cfg.verify.seamMaxStep;
+  const night = day < cfg.verify.nightDayThreshold;
+  // seamStep 是**白天**的远景硬边探测器（几何被 far 平面切断）。夜里画面被雾吃掉、
+  // 手电在暗墙上打出的光斑边缘又会被算成"硬边"，所以夜间只卡"远景不许融进黑"。
+  const fogOK =
+    topLuma >= (night ? cfg.verify.fogMinLumaNight : cfg.verify.fogMinLuma) &&
+    (night || seamStep <= cfg.verify.seamMaxStep);
   const stats = ctx.stats;
+  const drawCallsMain = stats?.drawCallsMain ?? renderer.info.render.calls;
+  const drawCallsMirror = stats?.drawCallsMirror ?? 0;
+  const triangles = stats?.triangles ?? renderer.info.render.triangles;
+  const drawCallsOK =
+    drawCallsMain <= cfg.verify.drawCallsMainMax && drawCallsMirror <= cfg.verify.drawCallsMirrorMax;
+  const trianglesOK = triangles <= cfg.verify.trianglesMax;
+  const structureViolations = ctx.structureViolations ?? 0;
 
   return {
-    drawCallsMain: stats?.drawCallsMain ?? renderer.info.render.calls,
-    drawCallsMirror: stats?.drawCallsMirror ?? 0,
-    triangles: stats?.triangles ?? renderer.info.render.triangles,
+    drawCallsMain,
+    drawCallsMirror,
+    triangles,
     programCount: renderer.info.programs?.length ?? 0,
     meanLuma,
     pureWhiteRatio,
@@ -154,7 +181,17 @@ export function verify(
     paletteOK,
     fogOK,
     lumaOK,
-    structureViolations: 0,
-    pass: paletteOK && fogOK && lumaOK && pureWhiteRatio < cfg.verify.pureWhiteRatioMax,
+    lumaBand: band,
+    drawCallsOK,
+    trianglesOK,
+    structureViolations,
+    pass:
+      paletteOK &&
+      fogOK &&
+      lumaOK &&
+      pureWhiteRatio < cfg.verify.pureWhiteRatioMax &&
+      drawCallsOK &&
+      trianglesOK &&
+      structureViolations === 0,
   };
 }

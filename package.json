@@ -14,6 +14,11 @@
     "check:s4": "node scripts/checkS4.mjs",
     "check:s5": "node scripts/checkS5.mjs",
     "check:s6": "node scripts/checkS6.mjs",
+    "check:s7": "node scripts/checkS7.mjs",
+    "check:s8": "node scripts/checkS8.mjs",
+    "check:s9": "node scripts/checkS9.mjs",
+    "check:s10": "node scripts/checkS10.mjs",
+    "demo": "node scripts/demo.mjs",
     "map": "node scripts/map.mjs",
     "probe": "node scripts/probe.mjs",
     "stress:s3": "node scripts/stressS3.mjs"

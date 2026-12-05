@@ -12,14 +12,14 @@
 | S4 | 瓷砖材质 + 世界锚定 UV + IBL + 双通道顶点烘焙 | `world/materials.ts`、`world/envProbe.ts`、`world/lightBake.ts` | 掠射角贴地飞不闪噪；灯下/板角有明显亮度梯度；`day`/`lamp` 两通道能分别置 0 且各自产生可见变化；无外部资源请求；关掉烘焙的对照截图能看出差距 | done |
 | S5 | 泳池与水面：单 Reflector + Fresnel + 池底 caustics | `world/water.ts`、`shaders/water.frag.glsl`、`shaders/caustics.frag.glsl` | 全场同时只有 1 个镜像实例；倒影里能认出上层楼板；medium 档关闭后仍有可读水面；镜像 pass drawCalls 单列可读 | done |
 | S6 | 天窗自然光 + 灯带批次 + 装饰/符号实例化 | `world/luminaires.ts`、`world/props.ts`、`fx/lightShafts.ts`、`core/dreamConfig.ts`、`debug/inspector.ts`、`main.ts`、`scripts/checkS6.mjs`、`package.json`（check:s6 脚本） | 顶层天窗有圆形亮面与 ≤6 个光柱 quad；同符号每 tile ≤2 次；灯带泛光但板缝仍清晰 | done |
-| S7 | 飞行 + 碰撞 + 章节 + 变体 | `control/flight.ts`、`control/collision.ts`、`control/chapters.ts`、`control/idle.ts`、`world/variant.ts` | 全速撞柱/撞板不穿过、能沿面滑动；水面可穿；方向键不滚动页面；每穿一个周期可复现地出现 1~2 处变体差异；来回飞同一 tile 差异一致 | todo |
-| S8 | 音景 + 三档降级 + `verify.ts` | `audio/soundscape.ts`、`core/Quality.ts`、`core/verify.ts` | 三档各自 p95 帧时间达标；`verify()` 返回 `pass: true`；移动端真机或 0.5 缩放窗口不崩 | todo |
-| S9 | 照明交互：时间曲线 / 灯光滑块 / 手电 | `fx/lightRig.ts`、`fx/torchCone.ts`、`ui/panel.ts` | `dayFactor(0)` 是全场最小值且 > 0；`L=0` 时灯面 `uLayerGain[6]` 全置 0 且烘焙 lamp 通道归零；`T` 关闭时 `intensity=0` 而 `light.visible` 保持 true；连续拖滑块 3 s 内 `programCount` 增量 0、p95 无尖峰；拖完滑块后方向键仍能转视角；0 点 + 灯 0 时手电能读出柱与水面轮廓 | todo |
-| S10 | 调试模式 + 体验式调参 + 演示录制 | `debug/inspector.ts`、`interaction/pick.ts`、`memory-bank/visual-notes.md` | F 键 pick 出物件 id/世界坐标；产出 60 s 演示与定帧图（含一张 0 点 + 手电、一张正午的对照） | todo |
+| S7 | 飞行 + 章节 + 变体（碰撞暂缓） | `control/flight.ts`、`control/chapters.ts`、`control/idle.ts`、`control/atmosphere.ts`、`world/variant.ts`、`scripts/checkS7.mjs`、`package.json`（check:s7） | 方向键不滚动页面；水面可穿；每穿一个周期可复现地出现 1~2 处变体差异；来回飞同一 tile 差异一致；变体不改结构（同一机位三角形数一致）；48 个 tile 的亮度扫描全部落在白天区间内 | done |
+| S8 | 音景 + 三档降级 + `verify.ts` | `audio/soundscape.ts`、`core/Quality.ts`、`core/verify.ts`、`fx/lightShafts.ts`、`fx/pipeline.ts`、`scripts/checkS8.mjs`、`package.json`（check:s8） | 三档各自 p95 帧时间达标；`verify()` 返回 `pass: true`；移动端真机或 0.5 缩放窗口不崩 | done |
+| S9 | 照明交互：时间曲线 / 灯光滑块 / 手电 | `fx/lightRig.ts`、`fx/torchCone.ts`、`ui/panel.ts`、`world/luminaires.ts`、`world/water.ts`、`control/atmosphere.ts`、`scripts/checkS9.mjs`、`package.json`（check:s9） | `dayFactor(0)` 是全场最小值且 > 0；`L=0` 时灯面 `uLayerGain[6]` 全置 0 且烘焙 lamp 通道归零；`T` 关闭时 `intensity=0` 而 `light.visible` 保持 true；连续拖滑块 3 s 内 `programCount` 增量 0、p95 无尖峰；拖完滑块后方向键仍能转视角；0 点 + 灯 0 时手电能读出柱与水面轮廓 | done |
+| S10 | 调试模式 + 体验式调参 + 演示录制 | `debug/inspector.ts`、`interaction/pick.ts`、`scripts/checkS10.mjs`、`scripts/demo.mjs`、`memory-bank/visual-notes.md`、`package.json`（check:s10 / demo） | F 键 pick 出物件 id/世界坐标；产出 60 s 演示与定帧图（含一张 0 点 + 手电、一张正午的对照） | done |
 
 ## 当前步骤
 
-**S7**（飞行 + 碰撞 + 章节 + 变体）。
+**S0~S10 全部完成**（`npm run check:s2 / s4 / s5 / s6 / s7 / s8 / s9 / s10` 与 `npm run stress:s3` 全绿）。碰撞暂缓：`control/collision.ts` 仍为 stub，未接入 `main.ts`。
 
 ## 每轮 Prompt 模板
 

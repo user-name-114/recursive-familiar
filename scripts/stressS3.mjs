@@ -46,7 +46,6 @@ try {
   const result = await page.evaluate(
     async (tileCount, perTile) => {
       const rf = window.__RF;
-      const cam = rf.engine.camera;
       const info = rf.engine.renderer.info;
       const period = rf.cfg.world.period;
 
@@ -63,9 +62,9 @@ try {
           frames.push(now - last);
           last = now;
           const tile = Math.floor(i / perTile);
-          cam.position.set(tile * period + 20, 12, 20);
-          cam.lookAt(tile * period + 64, 8, 64);
-          rf.tileField.sync(cam.position, true);
+          // 走飞行状态（与真实体验同一条路径），再强制重建邻域
+          rf.lookAt(tile * period + 20, 12, 20, tile * period + 64, 8, 64);
+          rf.tileField.sync(rf.engine.camera.position, true);
           i++;
           if (i < total) requestAnimationFrame(tick);
           else resolve();

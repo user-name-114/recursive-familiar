@@ -158,39 +158,34 @@ try {
   const floorOn = regionStats(base.grid, 12, 18, 4, 28);
 
   // ── 灯全关：过曝像素归零、地面局部对比不塌、programCount 不变 ──
-  const lampOff = await page.evaluate(() => {
-    const rf = window.__RF;
-    const backup = rf.luminaires.layerGain.slice();
-    rf.luminaires.layerGain.fill(0);
-    return backup;
+  // S9 之后灯面增益由 lightRig 持有：验收用 setManual 直接指定（lampGain 同时管灯面与烘焙通道）
+  await page.evaluate(() => {
+    window.__RF.lightRig.setManual({ lampGain: 0 });
   });
   const offShot = await shoot(page, views.hero);
   await sleep(250);
   await page.screenshot({ path: path.join(outDir, 's6-hero-lamps-off.png'), type: 'png' });
   const floorOff = regionStats(offShot.grid, 12, 18, 4, 28);
-  await page.evaluate((backup) => {
-    const rf = window.__RF;
-    rf.luminaires.layerGain.forEach((_, i) => {
-      rf.luminaires.layerGain[i] = backup[i];
-    });
-  }, lampOff);
+  await page.evaluate(() => {
+    window.__RF.lightRig.setManual(null);
+  });
 
   // ── 天窗 emissive 置 0 ──
   await page.evaluate(() => {
-    window.__RF.luminaires.skyGain.value = 0;
+    window.__RF.lightRig.setManual({ skyGain: 0 });
   });
   const skyOff = await shoot(page, views.shaft);
   await page.evaluate(() => {
-    window.__RF.luminaires.skyGain.value = window.__RF.cfg.render.skylightEmissive;
+    window.__RF.lightRig.setManual(null);
   });
 
   // ── 光柱增益置 0 ──
   await page.evaluate(() => {
-    window.__RF.shafts.gain.value = 0;
+    window.__RF.lightRig.setManual({ shaftGain: 0 });
   });
   const shaftOff = await shoot(page, views.shaft);
   await page.evaluate(() => {
-    window.__RF.shafts.gain.value = window.__RF.cfg.render.shafts.opacity;
+    window.__RF.lightRig.setManual(null);
   });
 
   // 复原后再测一次，programCount 必须与最初一致

@@ -7,6 +7,8 @@ export interface Engine {
   readonly scene: THREE.Scene;
   readonly camera: THREE.PerspectiveCamera;
   resize(): void;
+  /** 运行期降级：改 pixelRatio 上限（只改 renderer 状态，不碰材质）。 */
+  setPixelRatioCap(cap: number): void;
   render(): void;
   dispose(): void;
 }
@@ -73,6 +75,10 @@ export function createEngine(
     scene,
     camera,
     resize,
+    setPixelRatioCap(cap: number): void {
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, cap));
+      resize();
+    },
     render() {
       renderer.info.reset();
       renderer.render(scene, camera);

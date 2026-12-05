@@ -73,7 +73,17 @@
 硬约束（`verify.ts` 可断言，**阈值按当前时间档位取值**，见 §2.9 表）：
 - 高饱和色像素占比 < 3%（点缀物是防单调的盐，不是主菜）；
 - 禁止纯黑背景，远景在任何时间点都必须"融进雾"而不是"融进黑"：夜间雾色下限 `#22242E`；
-- 白天平均亮度落在 **0.70~0.82**，纯白（≥0.98）像素占比 **< 8%**；夜间（`day < 0.15`）平均亮度落在 **0.06~0.22**，即"极微弱但结构仍可辨"。
+- 纯白（≥0.98）像素占比 **< 8%**（全档位）；平均亮度按**四档**取值（`day` = 自然光增益，`lamp` = 灯光增益）：
+
+| 档位 | 判据 | `meanLuma` 区间 |
+|---|---|---|
+| 白天 | `day ≥ 0.6` | 0.70 ~ 0.82 |
+| 晨昏 | `0.15 ≤ day < 0.6` | 0.45 ~ 0.82 |
+| 夜间有灯 | `day < 0.15` 且 `lamp ≥ 0.15` | 0.22 ~ 0.62 |
+| 夜间 | `day < 0.15` 且 `lamp < 0.15` | 0.06 ~ 0.30 |
+
+  夜间档即"极微弱但结构仍可辨"。
+- 远景硬边判据（相邻两行平均亮度的最大跳变）只在白天与晨昏档套用：夜里远景本来就融进夜色，行跳变读不出几何被 `far` 切断。
 - 白空间一旦全炸成 1.0，瓷砖反射、水倒影、层次会同时消失；反过来夜间若跌到 0.03 以下，画面就只是在演示"黑屏"——两端都要用直方图卡住。这是本方案里最容易翻车的一条，S1 就要建好读数。
 
 ### 1.3 材质表
@@ -84,7 +94,7 @@
 | 瓷砖（池内） | 同上，`albedo poolBlue` | 池壁与池底，配 caustics 滚动纹理（§2.6） |
 | 混凝土哑面（板底） | `roughness 0.72` | 顶面与底面区分，避免整场一种材质 |
 | 乳白灯面 | 自写 `ShaderMaterial`：`lampWhite × uEmissive`（2.6~3.4），逐层增益 `uLayerGain[6]`，熄灭灯走顶点属性 `aDead` | HDR 值必须 >1 才喂得动 bloom（§3.2）。全场灯合并成 1 个网格（实例 = tile 偏移），1 次 draw call |
-| 磨砂玻璃（天窗） | 自写 `ShaderMaterial`：`skyWhite × uSkyGain`（1.25）、`transparent`、`opacity 0.62`、`depthWrite false`、`renderOrder 1` | 圆盘嵌在屋面板厚中间；不用 `transmission`（会额外做一次 framebuffer 拷贝） |
+| 磨砂玻璃（天窗） | 自写 `ShaderMaterial`：`skyWhite × uSkyGain`（1.24）、`transparent`、`opacity 0.62`、`depthWrite false`、`renderOrder 1` | 圆盘嵌在屋面板厚中间；不用 `transmission`（会额外做一次 framebuffer 拷贝） |
 | 静止水面 | `Reflector` + 自定义 shader（§2.6） | 法线扰动 + Fresnel 混合到池底色 |
 | 装饰（盆栽/泳圈/鸭） | 基础几何 + 顶点色，哑面（`aMatte = 1`，不画瓷砖格），复用结构层的双通道烘焙注入 | 全场唯一允许造型感的一层；盆栽是程序化的丛生棕榈（羽状复叶）与阔叶盆栽（叶片沿中脉对折），全部由代码生成、没有外部模型；全部装饰合并成 1 个模块空间网格（实例 = tile 偏移），泳圈/鸭的起伏自转在顶点着色器里做 |
 
@@ -111,11 +121,11 @@
 3. **IBL 环境探针**（`world/envProbe.ts`）：启动时用 Canvas 画一张程序化等距全景（白色室内 + 顶灯带 + 天窗渐变），`PMREMGenerator` 处理一次 → `scene.environment`。这是瓷砖与水面的反射来源（§2.6）。运行期只用 `scene.environmentIntensity`（一个 uniform，连续可调、免费）跟随时间缩放，**拖动滑动条时绝不重建 PMREM**。
 
 其余：
-- `HemisphereLight(上 #FFFFFF, 下 #DCDCE6, 0.1)` 打底；天窗方向再加 1 个 `castShadow:false` 的 `DirectionalLight`（intensity ≤ 0.14）只为给出天窗层的朝向感；1 个常驻 `SpotLight` 做手电（§2.9）。**真实光源总数恒定 ≤3，且启动后就全部存在**——不随交互增删，否则每拨一次开关就重编译一次材质。
+- `HemisphereLight(上 #FFFFFF, 下 #DCDCE6, 0.1)` 打底，强度 = `0.1 × 光照水平 + 0.018 × (1 − dayness)`（0 点 + 灯全关时结构仍读得出轮廓）；天窗方向再加 1 个 `castShadow:false` 的 `DirectionalLight`（强度 = `上限 × (0.3 + 0.7 × dayGain)`，0 点保留三成月光方向感并往 `moonBlue` 偏色）只为给出天窗层的朝向感；1 个常驻 `SpotLight` 做手电（§2.9）。**真实光源总数恒定 ≤3，且启动后就全部存在**——不随交互增删，否则每拨一次开关就重编译一次材质。
 - **`shadowMap` 全程关闭**。巨构尺度下阴影贴图的分辨率预算买不到任何东西，层次全靠 bake + 雾。
 - 灯的微闪/熄灭**不写 shader**：全场顶灯合并成 1 个网格，逐层增益走 `uniform float uLayerGain[6]`（每帧 <1 µs），熄灭的灯用顶点属性 `aDead` 一次性写死。全层灯同时暗一下正是梦核要的效果。
-- 天窗自然光的"进光感"：天窗下方六边形光筒的 `additive` 切面（`opacity 0.055`，软渐变 alpha 纹理，`depthWrite:false`，指定 `renderOrder`），每 tile ≤6 个，透明度跟随时间曲线。真体积光需要 raymarch，不做。
-- 雾与曝光**是时间的函数**（§2.9 表）：白天 `FogExp2(#F1F0F4, 0.012)`，0 点退化到深灰蓝 `#22242E`；`camera.far = 90` 不变。色调映射 `ACESFilmicToneMapping`，`toneMappingExposure` 白天 1.08、深夜升到约 1.30 以保证暗部可辨（不用自动曝光，见 §2.9）。`outputColorSpace = SRGBColorSpace`。
+- 天窗自然光的"进光感"：天窗下方六边形光筒的 `additive` 切面（`opacity 0.085`，软渐变在片元里按高度算，`depthWrite:false`，指定 `renderOrder`），每 tile ≤6 个（medium 档 3 个、low 档 0 个），透明度跟随时间曲线。真体积光需要 raymarch，不做。
+- 雾与曝光**是时间的函数**（§2.9 表）：白天 `FogExp2(#F1F0F4, 0.012)`，0 点退化到深灰蓝 `#22242E`；`camera.far = 90` 不变。雾密度从 0.012 过渡到 0.021、雾色按 `dayness^0.5` 在 `nightFog` 与章节雾色之间混合。色调映射 `ACESFilmicToneMapping`，`toneMappingExposure` 白天 1.08、深夜 2.0 以保证暗部可辨，补偿量跟随实际光照水平（不用自动曝光，见 §2.9）。`outputColorSpace = SRGBColorSpace`。
 
 ### 1.5 尺度与模数（巨构感的来源）
 
@@ -185,7 +195,7 @@ Seed → ModuleSpec（结构，纯函数） → Validate → LightBake(day/lamp 
 2. **贴图与网格必须整除周期**：砖模数 0.2 m、结构模数 4 m、灯带 8 m 均整除 128 m。
 3. **精度**：float32 世界坐标在约 65 km 处误差到 4 mm，会在远处砖面出现闪动 → 每 512 个 tile 做一次 origin rebase（相机与所有 tile 偏移同步减去 `512P`，一次性重定位，玩家不可见）。
 
-有限档（兜底 + 灰模阶段）：`tiling.mode = 'bounded'` 时只渲染中心 tile，四周加一圈**带高窗的边界墙**（窗内是发光的 `skyWhite` 磨砂面，自然光来源不变）。这圈墙属于外壳，不属于 §1.7-14 禁止的内部隔墙；内部依然一块隔墙都不放。`infinite` 与 `bounded` 共用同一套 `ModuleSpec` 与 `lightBake`，只有外圈构件不同；`low` 档默认 `bounded`。
+有限档（兜底 + 灰模阶段）：`tiling.mode = 'bounded'` 时只渲染中心 tile，四周加一圈**带高窗的边界墙**（窗内是发光的 `skyWhite` 磨砂面，自然光来源不变）。这圈墙属于外壳，不属于 §1.7-14 禁止的内部隔墙；内部依然一块隔墙都不放。`infinite` 与 `bounded` 共用同一套 `ModuleSpec` 与 `lightBake`，只有外圈构件不同。**当前三档全部用 `infinite`**：平铺不花成本（实例数只取决于雾球内的 tile 数），`low` 档砍的是填充率而不是几何；`bounded` 作为兜底方案保留。
 
 ### 2.3 结构生成器（`world/moduleSpec.ts`）—— 复杂度核心一
 
@@ -218,11 +228,14 @@ Seed → ModuleSpec（结构，纯函数） → Validate → LightBake(day/lamp 
 | `tint` | 板/墙在 `tileWhite / lavender / roseWash` 之间偏移 | 平均亮度仍在 0.70~0.82 |
 | `lampTemp` | 冷白 → 病态黄绿，含 ≤15% 熄灭灯 | 结构不变 |
 | `waterLevel` | 水面 ±0.3 m；极档为"干涸"（水面降到池底） | 池体几何不变 |
-| `propSeed` | 盆栽/泳圈/鸭/符号的选点与朝向 | 只改实例变换与批次内容，不改实例数上限 |
-| `signage` | `EXIT` 箭头方向、挂钟指针角、CRT 画面 | 非结构 |
 | `fogBias` | 雾密度 ±15% | 章节插值之上叠加 |
 
-一次只让 **1~2 个轴**生效（由 `variant` 的低位决定），保证"几乎一样，但有一处不对"而不是"换了一个房间"。变体是纯函数，所以往回飞 128 m 会回到同一处"不对劲"——循环感是免费的。
+- 装饰与符号的选点、朝向来自结构层的锚点（`ModuleSpec.anchors`），不随变体改变——变体只动上面四个轴，因此实例数与三角形数在所有 tile 上完全一致。
+- `tint` 以 `tintStrength 0.3` 的比例把结构基色往目标色混合（完全替换会掉出白天亮度区间）。
+- `waterLevel` 的极档 `dry`：水面先下沉 `drySink 0.45 m`，沉到一半后隐藏水面（池体几何不变）。
+- 变体按**相机所在 tile** 全局生效，切换用 2.5 s 插值；结构层与烘焙完全不动。
+
+一次只让 **1~2 个轴**生效（由 `variant` 的低位决定；原点 tile (0,0) 是基准大厅，四个轴全取中性值），保证"几乎一样，但有一处不对"而不是"换了一个房间"。变体是纯函数，所以往回飞 128 m 会回到同一处"不对劲"——循环感是免费的。
 
 **答辩可讲的机制**：结构是唯一的、无限的；"不对劲"是坐标的函数。这两句话把梦核叙事说清楚了，也解释了为什么帧成本是常数。
 
@@ -255,16 +268,16 @@ Seed → ModuleSpec（结构，纯函数） → Validate → LightBake(day/lamp 
 - 水面是**不透明面**：池底瓷砖与焦散在 shader 里画，所以不写 `depthWrite: false`、不需要排序；唯一镜像实例用 `polygonOffset(-2, -2)` 压过共面的降级水面。半透明面（天窗玻璃、光柱）一律 `depthWrite: false` 并固定 `renderOrder`。
 - 池底亮度是 uniform 近似（`water.light` × 两个通道增益），不逐池读烘焙值：水面不跟随灯下亮、柱脚暗的烘焙梯度，但关灯 / 入夜时跟着两个通道一起变暗。
 
-### 2.7 碰撞与无人机飞行
+### 2.7 无人机飞行与碰撞（碰撞暂缓）
 
-**碰撞可行，且成本可忽略**——所以本作品**开启碰撞**，不允许穿板穿柱。
+**本轮暂不实现碰撞**：`control/collision.ts` 只有签名、未接入 `main.ts`，相机可以穿板、穿柱、飞出屋顶。下面是保留待接回的方案。
 
-原因：所有碰撞体都是轴对齐盒子（板、柱、池壁、池底、梯段、屋面板、天窗玻璃）。生成阶段把 `ModuleSpec` 里的盒子写进稀疏网格 `Map<cellKey(4 m), AABB[]>`；每帧只测相机周围 27 个格子里登记的盒子（通常 <10 个）。这是纯 CPU 的几十次比较，不需要物理引擎、不需要 `Raycaster`、不需要 BVH，也不占 GPU。而且因为世界是平铺的，碰撞网格**只建一次**（查询时坐标 `mod P`）。
+所有碰撞体都是轴对齐盒子（板、柱、池壁、池底、梯段、屋面板、天窗玻璃）。生成阶段把 `ModuleSpec` 里的盒子写进稀疏网格 `Map<cellKey(4 m), AABB[]>`；每帧只测相机周围 27 个格子里登记的盒子（通常 <10 个）。这是纯 CPU 的几十次比较，不需要物理引擎、不需要 `Raycaster`、不需要 BVH，也不占 GPU。而且因为世界是平铺的，碰撞网格**只建一次**（查询时坐标 `mod P`）。
 
 - 相机 = 半径 0.55 m 球；**分轴推进**（先 X 再 Y 再 Z，各自检测并推出）→ 沿柱面和板面自然滑动，不会卡死。
 - 参与碰撞：楼板、天花板/屋面板、柱、池壁与池底、梯段与爬梯框、磨砂玻璃天窗（不让你飞出限高）。
 - 不参与碰撞：水面（可穿过，配合章节 III 的"水升到脚踝"）、灯带 emissive 面、盆栽、泳圈、橡皮鸭。
-- 调试模式提供 `N` 键 NoClip；正式体验一定开碰撞——无人机视角最大的破绽就是从板缝里漏出去。
+- 调试模式 `N` 键显示 NoClip 说明（当前没有碰撞体，相机本来就自由穿行）。
 - 碰撞体与几何**共用同一份 `ModuleSpec`**，绝不各自算一遍坐标（这是"看着有墙、飞过去穿帮"的根因）。
 
 控制方案（无人机视角，无重力、无翻滚）：
@@ -289,8 +302,9 @@ Seed → ModuleSpec（结构，纯函数） → Validate → LightBake(day/lamp 
 | `shaders/dreamDiffusion.frag.glsl` | 径向扩散 + R/B 1~2px 色差 + 细颗粒 + 暗角 + 时间白平衡（±6% 每通道增益），**合成一个 pass** | 强度全部由 uniform 控制，章节与时间插值只调参、不改写 shader |
 | `shaders/water.frag.glsl` | 覆盖 `Reflector` 的 `shader`：扰动法线 + Fresnel + 池底/caustics 混合 | 只作用于水面；降级档退回纯色 + envMap |
 | `shaders/caustics.frag.glsl` | 池底滚动焦散（两频噪声） | 与瓷砖纹理共用 UV，不做屏幕空间 |
-| `fx/lightShafts.ts` 内联的 `ShaderMaterial`（非独立 .glsl） | 天窗光柱：六边形光筒（6 个切面围成的光筒）+ 异向光柱符号，`AdditiveBlending`、`depthWrite: false`、`renderOrder 2`，强度走 `uGain` | 光筒不能用过轴线的径向竖直面——相机站在中庭轴线上时径向面正好侧对镜头、投影成零面积 |
+| `fx/lightShafts.ts` 内联的 `ShaderMaterial`（非独立 .glsl） | 天窗光柱：六边形光筒（6 个切面围成的光筒）+ 异向光柱符号，`AdditiveBlending`、`depthWrite: false`、`renderOrder 2`，强度走 `uGain`；按质量档取 `full`（6 quad）/ `half`（3 quad）/ `none` | 光筒不能用过轴线的径向竖直面——相机站在中庭轴线上时径向面正好侧对镜头、投影成零面积 |
 | `world/materials.ts` 里的 `lightmapPatch`（`onBeforeCompile` 注入片段，非独立 .glsl） | 声明 `attribute vec2 aLightBA`（x = 白天通道，y = 灯光通道）→ varying，在 `<emissivemap_fragment>` 处做 `totalEmissiveRadiance += diffuseColor.rgb * (vLightBA.x*uDayGain + vLightBA.y*uLampGain)` | 所有结构材质共用**同一段注入**；注入失败必须能整体回退（关掉 patch，只留 HemisphereLight + envMap）并在 `verify()` 里报出。禁止为每层各写一份注入 |
+| `fx/torchCone.ts` 内联的 `ShaderMaterial`（非独立 .glsl） | 手电光锥：开口圆锥 + 逐三角形法线，掠射角淡出（`pow(facing, 1.4)`）+ 纵向渐变（`smoothstep(0, 0.14, vT) · (1 − vT)^1.4`），`AdditiveBlending`、`depthWrite: false` | mesh **始终 `visible`**（关手电时只是不透明度为 0），保证 program 在首帧就编好；开关手电不得触发重编译 |
 | `shaders/diffusion.frag` 之外的全屏 pass | 不新增 | 多一个 pass = 多一次全屏读写，白场景尤其敏感 |
 
 **没有 `breath.vert`**：顶点呼吸扰动会破坏砖格接缝、与 §2.7 的碰撞体错位（视觉与交互不一致），并且给每个结构材质增加一套 shader 变体（编译时间与 agent 出错率都上升）。同样的梦境感改用 ①相机侧极慢漂移 ±0.15°/±0.02 m，②全屏 `dreamDiffusion` 的径向扩散实现，成本更低且不会让墙"离开"它的碰撞体。
@@ -301,7 +315,7 @@ Seed → ModuleSpec（结构，纯函数） → Validate → LightBake(day/lamp 
 
 | 轴 | 输入 | 每帧影响对象 | 成本 |
 |---|---|---|---|
-| 时间 `t` ∈ [0,24]，步长 0.1 h | §3.5 滑动条 | `uDayGain`、天窗 emissive 色与强度、方向光色与强度、`scene.environmentIntensity`、雾色与雾密度、曝光、光柱透明度 | 8 次赋值 |
+| 时间 `t` ∈ [0,24]，步长 0.1 h | §3.5 滑动条 | `uDayGain`、天窗 emissive 色与强度、方向光色与强度、`scene.environmentIntensity`、雾色与雾密度、曝光、后处理白平衡（线性域 ±6%，按 dayness 缩放）、半球光与方向光下限 | 10 次赋值 |
 | 灯光 `L` ∈ [0,1] | §3.5 滑动条 | 灯面 `uLayerGain[6]`（逐层）、结构烘焙 `uLampGain`（全场一个） | 2 次赋值 |
 | 手电 `T`（开关 + 亮度） | §3.5 勾选 + 滑动条 | 常驻 `SpotLight.intensity`、光锥 mesh 透明度 | 2 次 |
 
@@ -310,9 +324,9 @@ Seed → ModuleSpec（结构，纯函数） → Validate → LightBake(day/lamp 
 - `k = (1 − cos(2π·t/24)) / 2` → 0 点为 0、12 点为 1；
 - `dayGain = 0.02 + 0.98 · k^1.6` → **0 点附近只剩约 2% 自然光**；6 点约 34%、20 点约 13%。极微弱但不为零。
 - `kelvinAt(t)`：正午 6200K、晨昏（5 点 / 19 点）3400K、0 点 7800K；用 `kelvinToRGB`（Tanner Helland 近似）在启动时算成 97 点查找表（每 15 min 一档），运行期只做线性插值。**夜间是"冷且极暗"而不是"暖且暗"**：暖暗会被读成应急灯，冷暗才是空场凌晨。
-- 天窗玻璃 `emissive = kelvinToRGB(t) × (0.05 + 1.35·dayGain)`：0 点仍保留 0.05 余量，让屋顶在夜里是一块可辨的暗蓝面，而不是洞。
+- 天窗玻璃 `emissive = kelvinToRGB(t) × (0.05 + 1.24·dayGain)`：0 点仍保留 0.05 余量，让屋顶在夜里是一块可辨的暗蓝面，而不是洞。
 - 光柱 quad 透明度 ∝ `dayGain^1.5`（入夜迅速消失，避免"没有光源却有光柱"）。
-- 曝光补偿 `toneMappingExposure = mix(1.30, 1.08, dayGain)`，**不做自动曝光**（§1.7-13）。
+- 曝光补偿 `toneMappingExposure = mix(2.0, 1.08, max(dayness, lampGain × 0.9))`，**不做自动曝光**（§1.7-13）。补偿跟随**实际光照水平**而不是时间本身：0 点 + 灯还亮着时房间并不暗，不该按深夜补偿。
 
 **灯光轴与双通道烘焙的关系**（本节真正的技术点）：
 
@@ -322,10 +336,10 @@ Seed → ModuleSpec（结构，纯函数） → Validate → LightBake(day/lamp 
 
 **手电筒**：
 
-- 一个**常驻** `SpotLight` 挂在相机下，`target` 也在相机局部坐标 `(0,0,−1)`：`angle 0.35 rad`、`penumbra 0.45`、`decay 2`、`distance 45 m`（略大于雾能见距离——再远的地方本来就融进雾里，照了也看不见）、`castShadow false`。
+- 一个**常驻** `SpotLight` 挂在相机右下方（局部偏移：右 0.22 m、下 0.28 m——与相机完全同轴时镜头就在光锥里，光束在屏幕上投影成零面积），`target` 也在相机局部坐标 `(0,0,−1)`：`angle 0.35 rad`、`penumbra 0.85`（0.45 在白地面上是一块硬边光斑）、`decay 2`、`distance 45 m`（略大于雾能见距离——再远的地方本来就融进雾里，照了也看不见）、`castShadow false`。
 - 面板 0~1 映射为 `intensity = 620 · gain^2.2` cd（现代 three 的聚光/点光用坎德拉，线性映射会让人觉得"滑块前半段没反应"）。
 - **关闭 = `intensity = 0`，不是 `visible = false`**：把灯从场景里摘掉会改变光源数量，触发全场材质重编译，表现就是每勾一次开关卡一下。灯在启动时就存在，并配合 `compileAsync` 预编译掉首次卡顿。
-- 光锥本身要看得见才像手电：一个开口圆锥 mesh，`AdditiveBlending`、`depthWrite:false`、`side:DoubleSide`、长 22 m、半角 0.30 rad、顶端软渐变 alpha 纹理，跟随相机、`renderOrder` 排在水面之后。它是"介质被照亮"的假象；真体积光要 raymarch，不做。
+- 光锥本身要看得见才像手电：一个开口圆锥 mesh，`AdditiveBlending`、`depthWrite:false`、`side:DoubleSide`、长 22 m、半角 0.30 rad、不透明度上限 `0.09`（亮场按 `coneDayFade 0.85` 淡掉，介质被照亮的假象只该出现在暗场），渐变在片元里算（掠射角淡出 + 纵向渐变，不用 alpha 纹理），跟随相机、`renderOrder` 排在水面之后；mesh **始终 `visible`**，关手电只是不透明度为 0，这样它的 program 在首帧就编好。它是"介质被照亮"的假象；真体积光要 raymarch，不做。
 - **倒影里的手电**：`Reflector` 用镜像相机重渲场景（§2.6），而手电跟着真实相机 → 水面光斑与倒影对不上。修法是在该 Reflector 的 `onBeforeRender` 里把手电位置沿该泳池水面做 Y 镜像（`y' = 2·poolY − y`，方向向量同步取反）、渲完还原（一次算术，成本可忽略），同时把光锥 mesh 从反射层剔除（它是屏幕假象，不该出现在倒影里）。
 - 手电与深夜是**互证关系**：0 点 + 灯 0 时画面必须靠手电才读得出几何。这既是最有冲击力的一段体验，也是"烘焙走 emissive 注入而不是乘 albedo"（§1.4-2）唯一能被肉眼验收的地方。
 
@@ -378,9 +392,11 @@ EffectComposer(renderer, new WebGLRenderTarget(w*dpr, h*dpr, {
 
 ### 3.4 生成式音景
 
-Web Audio 现场合成，不引入音频文件：低频嗡鸣（荧光灯）+ 极慢的滤波噪声（空气/水）+ 稀疏远距金属回响 + 水面拍击（按相机与最近水面距离调 gain）。各层 gain 随章节与高度淡入淡出，用 `PannerNode` 给井道回响做方位感。首次点击后启动（遵守浏览器自动播放策略）。
-音景的层数与 §2.2 的 tile 边界同步切换（穿过周期时有一次极轻的"换档"），这是听觉上的跨 tile 变体提示。
-**嗡鸣层与照明面板绑定**：gain 跟随 §2.9 的灯光轴（灯归零则嗡鸣消失，只剩水声与极轻的电流残音），并在 `dayGain < 0.2` 时叠加一层更慢的通风噪声——拨滑块时"听得见变化"，这是评委试玩时最直接的反馈。
+Web Audio 现场合成，不引入音频文件（`audio/soundscape.ts`）。六层：`hum` 荧光灯嗡鸣（基频 100 Hz + 2/3/5 次谐波；灯归零时只剩 `0.004` 的电流残音）、`air` 极慢低通噪声、`vent` 深夜通风噪声（`dayGain < 0.2` 淡入）、`water` 水面拍击（按相机到最近水面的距离衰减，`refDistance 6 m`）、`echo` 稀疏远距金属回响、`shift` 跨 tile 换档。
+
+各层增益**相乘叠加**（章节权重 × 灯光轴 × 时间轴 × 距离），不做覆盖式赋值；所有随机量（拍击与回响的时刻）走 mulberry32 确定性 PRNG，任意一帧可复现。master 之后接一个 `DynamicsCompressorNode`。首次点击后启动（遵守浏览器自动播放策略）；没有 Web Audio 的环境返回 no-op（`levels` 全 0、`start()` 不抛）。
+跨 tile 时触发一次 `shift` 层（穿过周期时有一次极轻的"换档"），这是听觉上的跨 tile 变体提示。
+**嗡鸣层与照明面板绑定**：`hum` 的 gain 跟随 §2.9 的灯光轴（灯归零则嗡鸣消失，只剩水声与极轻的电流残音），并在 `dayGain < 0.2` 时叠加一层更慢的通风噪声——拨滑块时"听得见变化"，这是评委试玩时最直接的反馈。
 
 ### 3.5 照明控制面板
 
@@ -444,7 +460,7 @@ dreamcore-megastructure/
     ├── shaders/  dreamDiffusion.frag.glsl / water.frag.glsl / caustics.frag.glsl
     ├── fx/       pipeline.ts / DreamDiffusionPass.ts / lightShafts.ts / lightRig.ts / torchCone.ts
     ├── ui/       panel.ts             # §3.5 照明面板（DOM，只做输入与显示）
-    ├── control/  flight.ts / collision.ts / chapters.ts / idle.ts
+    ├── control/  flight.ts / collision.ts（暂缓）/ chapters.ts / idle.ts / atmosphere.ts
     ├── interaction/  pick.ts
     ├── audio/    soundscape.ts
     └── debug/    inspector.ts   # F 键 pick，输出 id / 坐标
@@ -463,11 +479,11 @@ validateStructure(spec: ModuleSpec, cfg: DreamConfig): Violation[]   // 悬空�
 bakeLight(spec: ModuleSpec, cfg: DreamConfig): { day: Float32Array; lamp: Float32Array }
 
 // variant.ts —— 纯函数；结构层永不改变
-variantAt(tx: number, tz: number, seed: number): Variant            // { tint, lampTemp, waterLevel, propSeed, signage, fogBias }
+variantAt(tx: number, tz: number, seed: number): Variant            // { tint, lampTemp, waterLevel, fogBias }；原点 tile (0,0) 四轴全中性
 //   注意合成顺序：灯的最终 emissive = kelvin(variant.lampTemp) × panelLampGain × chapterFlicker
 //   三个轴相乘，任何"覆盖式"写法（后赋值直接盖掉前一个）都算违规
 
-// collision.ts —— 一次性构建，查询 O(1)
+// collision.ts —— 一次性构建，查询 O(1)；本轮暂缓，只有签名、未接入 main.ts
 buildColliders(spec: ModuleSpec): ColliderGrid                      // Map<cellKey, AABB[]>，查询按 mod(P)
 resolveSphere(pos: Vector3, radius: number, grid: ColliderGrid, period: number): Vector3
 
@@ -491,6 +507,7 @@ createLightRig(scene, materials, cfg): {
   setLamp(g: number): void;             // 灯面 uLayerGain[6] + 结构烘焙 uLampGain
   setTorch(on: boolean): void;          // intensity 0 ↔ last，禁止改 light.visible
   setTorchGain(g: number): void;        // 620 · g^2.2 cd
+  setManual(o: Partial<LightManual>): void; // 验收脚本与调试用：绕过面板直接给值
   update(dt: number): void;             // 平滑插值 + 手电位置随相机 + Reflector 镜像挂钩
   snapshot(): { t: number; L: number; T: number; day: number; K: number }
 }
@@ -504,7 +521,8 @@ stepFlight(state: FlightState, input: Input, dt: number, cfg: DreamConfig): Flig
 // core/verify.ts —— 返回自检报告，不抛异常中断渲染
 verify(renderer, cfg, rig): { drawCallsMain: number; drawCallsMirror: number; triangles: number;
                               programCount: number; meanLuma: number; pureWhiteRatio: number;
-                              paletteOK: boolean; fogOK: boolean; lumaOK: boolean;
+                              paletteOK: boolean; fogOK: boolean; lumaOK: boolean; lumaBand: [number, number];
+                              drawCallsOK: boolean; trianglesOK: boolean;
                               structureViolations: number; pass: boolean }
 ```
 
@@ -538,7 +556,8 @@ verify(renderer, cfg, rig): { drawCallsMain: number; drawCallsMirror: number; tr
 - 三档降级链：
   - `high`：infinite 平铺 + Reflector 水面 + MSAA 4 + 全 shader + 天窗光柱
   - `medium`：水面镜像降到 256²、光柱数量减半、MSAA 2、far 75 m
-  - `low`：`bounded` 单 tile + 边界窗墙、关水面镜像（改 envMap 反射）、`samples 0`、半分辨率 bloom、pixelRatio 1.0
+  - `low`：仍然无限平铺（平铺本身不花成本：实例数只取决于雾球内的 tile 数，与飞了多远无关）、关水面镜像（改 envMap 反射）、不要光柱、`samples 0`、半分辨率 bloom、pixelRatio 1.0
+- **自动降级**（`core/Quality.ts`）：2 s 窗口内 p95 帧时间超过帧预算就降一档，只降不升；启动后 3 s 冷却；URL `?q=high|medium|low` 固定档位时关闭自动降级。降级不重编译任何 program（`renderer.info.programs.length` 不变）。
 - 顶点烘焙（vertex colors）**任何档位都不降级**——它几乎是免费画质，而它是白空间唯一的层次来源。细分密度也不降。
 
 ---
@@ -562,7 +581,7 @@ verify(renderer, cfg, rig): { drawCallsMain: number; drawCallsMirror: number; tr
 | S4 | 瓷砖材质 + 世界锚定 UV + IBL + 双通道顶点烘焙 | §1.3、§1.4 | 掠射角飞贴地不闪噪；灯下/板角有明显亮度梯度；`day`/`lamp` 两通道能分别置 0 并各自产生可见变化；无外部资源请求；关掉烘焙的对照截图能看出差距 |
 | S5 | 泳池与水面：单 Reflector + Fresnel + 池底 caustics | §2.6 | 全场同时只有 1 个镜像实例；倒影里能认出上层楼板；medium 档关闭后仍有可读水面；镜像 pass drawCalls 单列可读 |
 | S6 | 天窗自然光 + 灯带批次 + 装饰/符号实例化 | §1.4、§1.6 | 顶层天窗有圆形亮面与 ≤6 个光柱 quad；同符号每 tile ≤2 次；灯带泛光但板缝仍清晰 |
-| S7 | 飞行 + 碰撞 + 章节 + 变体 | §2.7、§1.1、§2.4 | 全速撞柱/撞板不穿过、能沿面滑动；水面可穿；方向键不滚动页面；每穿过一个周期可复现地出现 1~2 处变体差异；来回飞同一 tile 差异一致 |
+| S7 | 飞行 + 章节 + 变体（碰撞暂缓） | §2.7、§1.1、§2.4 | 方向键不滚动页面；水面可穿；每穿过一个周期可复现地出现 1~2 处变体差异；来回飞同一 tile 差异一致；变体不改结构（同一机位三角形数不变）；48 个 tile 的亮度扫描全部落在白天区间内 |
 | S8 | 音景 + 三档降级 + `verify.ts` | §3.4、§5 | 三档各自 p95 帧时间达标；`verify()` 返回 `pass: true`；移动端真机或 0.5 缩放窗口不崩 |
 | S9 | 照明交互：时间曲线 / 灯光滑块 / 手电（`lightRig` + `ui/panel`） | §2.9、§3.5、§1.4 | `dayFactor(0)` 是全场最小值且 > 0；`L=0` 时灯面 `uLayerGain[6]` 全置 0 且烘焙 lamp 通道归零；`T` 关闭时 `intensity=0` 而 `light.visible` 保持 true；连续拖滑块 3 s 内 `programCount` 增量 0、p95 无尖峰；拖完滑块后方向键仍能转视角；0 点 + 灯 0 时手电能读出柱与水面轮廓 |
 | S10 | 调试模式 + 体验式调参 + 演示录制 | §6.4、§6.5 | F 键 pick 出物件 id/世界坐标；产出 60 s 演示与定帧图（含一张 0 点 + 手电、一张正午的对照） |
@@ -588,12 +607,13 @@ verify(renderer, cfg, rig): { drawCallsMain: number; drawCallsMirror: number; tr
 
 ### 6.4 调试模式（建议在 S3 之前就埋好）
 
-AI agent 生成 3D 场景后，最难的是"说不清哪个物体坏了"。让 agent 提前实现 F 键调试模式：Raycaster 点选 → 左上角显示物件 `name / id / 世界坐标 / 所在 tile 与 variant` → 支持输入 XYZ 微调。这样"第二层靠东那个池子边的第三根柱子里那个钟穿模了"会变成精确的 `id` 与坐标。另外提供：
-- `N` NoClip（只用于找问题）；
-- 一次性 dump 当前 tile 的 `ModuleSpec` 为 JSON，便于把结构 bug 直接贴回对话；
-- 碰撞盒线框开关（只画相机周围 32 m 内的）；
-- **照明读数一行**：`t=23.4 day=0.02 K=7800 L=0.00 T=0.62(410cd) | programs=17`。`programs` 数字在任何交互中都必须不变——把它常驻显示，拖一次滑块就能当场证明有没有重编译；
-- `dump 当前帧参数`（`seed / tile / t / L / T`）：截图对不上时按这五个数原样重放。
+AI agent 生成 3D 场景后，最难的是"说不清哪个物体坏了"。让 agent 提前实现 F 键调试模式：点选 → 左上角显示物件 `name / id / 世界坐标 / 所在 tile 与 variant`。这样"第二层靠东那个池子边的第三根柱子里那个钟穿模了"会变成精确的 `id` 与坐标。另外提供（键位）：
+- `F` 点选：解析求交（锚点优先，柱 / 池 / 连桥走 AABB），左上角显示 `id / name / 世界坐标 / 所在 tile / 细节`；
+- `G` 一次性 dump 当前 tile 的 `ModuleSpec` 为 JSON，便于把结构 bug 直接贴回对话；
+- `P` dump 当前帧参数（`seed / tile / t / L / T`）到控制台，截图对不上时按这五个数原样重放；
+- `B` 结构盒线框开关（板 / 柱 / 池 / 连桥的 AABB，只画相机周围 32 m 内的）；
+- `N` 显示 NoClip 说明（碰撞暂缓，相机本来就自由穿行）；
+- **照明读数一行**：`t=23.4 day=0.02 K=7800 L=0.00 T=0.62(410cd) | programs=19`。`programs` 数字在任何交互中都必须不变——把它常驻显示，拖一次滑块就能当场证明有没有重编译；
 以上全部只在 `?debug=1` 下可达，正式体验路径除 §3.5 面板外零 UI。
 
 ### 6.5 体验式反馈 > 技术规格
@@ -665,15 +685,15 @@ LLM 对这类感受式描述的理解与落实往往比参数指令更好。但*
 |---|---|
 | 无限平铺被评委看出重复 | `P ≥ 2×雾距` + 每 tile 变体轴 + 符号锚点不同；必要时把 P 提到 160 m（批次仍受 `far` 约束） |
 | 大面积白导致构图单调 | 三层内容填充（水面 / 装饰 / 符号）+ 章节色温漂移；单调时优先加"水的形状变化"而不是加特效 |
-| 水面镜像 pass 拖帧 | `medium/low` 自动关闭，退回 envMap + 静态倒影；单帧耗时超阈值时下一帧自动降级 |
+| 水面镜像 pass 拖帧 | `medium` 把镜像降到 256²、`low` 关闭镜像退回 envMap + 静态倒影；p95 超帧预算时自动降一档 |
 | Shader 在部分设备编译失败 | 每个自写 shader 有 `enabled` 开关，失败自动回退标准材质；`lightmapPatch` 注入失败时回退"仅 HemisphereLight + envMap + 灯面 emissive"并在 `verify()` 报出 |
-| 碰撞盒与几何不一致导致穿帮 | 唯一数据源 `ModuleSpec` + `validate` 断言 + 调试模式线框抽查 10 个 tile |
+| 结构盒与几何不一致导致穿帮 | 唯一数据源 `ModuleSpec` + `validate` 断言 + 调试模式 `B` 结构盒线框抽查 |
 | 照明拖动引发卡顿 | 灯常驻 + 只写 uniform；`programCount` 与 p95 哨兵断言（§4.2、§5、S9） |
 | 夜间黑到无内容 / 白天过曝无层次 | §1.2 分档亮度区间 + `dayGain` 2% 下限 + 曝光补偿曲线 + 手电兜底 |
 | 三条滑块互相打架（关灯把天窗效果也关了） | 双通道烘焙 + §1.1 合成规则 + 单轴置 0 的对照截图（S4、S9） |
 | UI 破坏作品感 | 面板默认收起、5 s 淡出、无彩色；答辩演示只截展开前的画面（§3.5） |
 | agent 某步生成跑不起来 | 每 Sprint 都可独立运行；只回滚该模块，不整仓重来 |
-| 后处理吃满移动端 | 三档降级 + 半分辨率 bloom + 砍全屏 pass + `bounded` 单 tile |
+| 后处理吃满移动端 | 三档降级 + 半分辨率 bloom + 砍全屏 pass + 关水面镜像与光柱 |
 
 ---
 

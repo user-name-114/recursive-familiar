@@ -30,8 +30,14 @@ export interface Luminaires {
   readonly layerGain: number[];
   /** 天窗 emissive 增益（S9 的时间曲线写这里）。 */
   readonly skyGain: { value: number };
+  /** 天窗颜色（S9 的时间曲线按 kelvinToRGB 写这里；只改 uniform）。 */
+  readonly skyColor: { value: THREE.Color };
   /** 灯面 emissive 强度（HDR > 1 才喂得动 bloom）。 */
   readonly lampEmissive: { value: number };
+  /** 灯面颜色（变体 lampTemp 轴与章节 sickGreen 写这里；只改 uniform，不重编译）。 */
+  readonly lampColor: { value: THREE.Color };
+  /** 熄灭灯的灯具面板颜色：S9 的 lightRig 按当前光照水平缩放它（0 点关灯时面板不能还发白）。 */
+  readonly fixtureColor: { value: THREE.Color };
   /** 灯数 / 熄灭灯数（验收读数）。 */
   readonly counts: { lamps: number; dead: number; skylights: number };
   dispose(): void;
@@ -234,7 +240,10 @@ export function createLuminaires(options: LuminairesOptions): Luminaires {
   return {
     layerGain,
     skyGain,
+    skyColor: skyMaterial.uniforms.uSkyColor as { value: THREE.Color },
     lampEmissive,
+    lampColor: lampMaterial.uniforms.uLampColor as { value: THREE.Color },
+    fixtureColor: lampMaterial.uniforms.uFixture as { value: THREE.Color },
     counts: {
       lamps: spec.lamps.length,
       dead: spec.lamps.filter((lamp) => lamp.dead).length,
