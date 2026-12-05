@@ -1,0 +1,8 @@
+node_modules/
+dist/
+*.local
+.DS_Store
+.vite/
+
+# 定帧截图属于过程产物，不进仓库（还原项目不需要）
+shots/
