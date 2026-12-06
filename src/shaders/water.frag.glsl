@@ -106,7 +106,9 @@ void main() {
 	// 焦散按“围绕 1 的调制”加：亮线提亮、暗处压暗，平均亮度不变（直接加会把整片池底抬亮）
 	float ca1 = min( caustics( cu1, uTime * 0.6 ), 1.6 );
 	float ca2 = min( caustics( cu2, uTime * 0.37 + 0.71 ), 1.6 );
-	float cz = 0.62 * ca1 + 0.38 * ca2;
+	// 取两层的较大值：叠加能破掉单一周期的重复感，又不像加权平均那样把焦散对比压平
+	// （S5 的 mirrorHasStructure 要靠水面起伏做判据，压平了倒影就看不出结构）。
+	float cz = max( ca1, ca2 );
 	bottom *= 1.0 + ( cz - 0.85 ) * uCaustics * ( 0.62 * cdetail1 + 0.38 * cdetail2 );
 	bottom = mix( bottom, uDeepColor, clamp( vDepth / uDeepRange, 0.0, 1.0 ) * uDeepMix );
 	// 池底自身的漫反射率：手电光斑要按它着色，不能乘到 bottom 上（夜里 bottom 已经是 0）
