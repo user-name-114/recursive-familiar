@@ -190,6 +190,35 @@ function segments(r: number): number {
  * 更平滑，结果 +54k 三角形直接爆预算，而且那块白楔的形状一点没变 —— 说明它不是
  * 采样密度问题，得从烘焙那侧查（记在 progress 里，未解）。
  */
+/**
+ * 环形边框圆周采样的方位角：等分角 + 方形四角的方位角（合并排序）。
+ *
+ * 只按等分角采样时，外边界是"穿过方框四条边"的折线，**四个角会被斜切掉**：
+ * 角尖那一小块既没有楼板（mask 按格块整块切掉）也没有环 → 天花板上就出现一个
+ * 带侧面的三角缺口（反馈图1）。把四个角的方位角并进采样表，外边界才精确穿过角点。
+ */
+function ringAngles(square: PlanRect, circle: RoundSpec, n: number): number[] {
+  const list: number[] = [];
+  for (let i = 0; i < n; i++) list.push((i / n) * Math.PI * 2);
+  const corners: readonly [number, number][] = [
+    [square.x0, square.z0],
+    [square.x1, square.z0],
+    [square.x1, square.z1],
+    [square.x0, square.z1],
+  ];
+  for (const [x, z] of corners) {
+    let a = Math.atan2(z - circle.z, x - circle.x);
+    if (a < 0) a += Math.PI * 2;
+    list.push(a);
+  }
+  list.sort((p, q) => p - q);
+  const out: number[] = [];
+  for (const a of list) {
+    if (out.length === 0 || a - out[out.length - 1]! > 1e-4) out.push(a);
+  }
+  return out;
+}
+
 function addRing(
   soup: QuadSoup,
   square: PlanRect,
@@ -198,10 +227,10 @@ function addRing(
   normalY: number,
   color: RGB,
 ): void {
-  const n = segments(circle.r);
-  for (let i = 0; i < n; i++) {
-    const a0 = (i / n) * Math.PI * 2;
-    const a1 = ((i + 1) / n) * Math.PI * 2;
+  const angles = ringAngles(square, circle, segments(circle.r));
+  for (let i = 0; i < angles.length; i++) {
+    const a0 = angles[i]!;
+    const a1 = i + 1 < angles.length ? angles[i + 1]! : angles[0]! + Math.PI * 2;
     const p0 = squarePoint(square, circle.x, circle.z, a0);
     const p1 = squarePoint(square, circle.x, circle.z, a1);
     soup.quad4(
