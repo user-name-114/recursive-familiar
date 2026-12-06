@@ -95,11 +95,19 @@ void main() {
 	float detail = 1.0 - smoothstep( 0.12, 0.5, max( fwidth( tuv.x ), fwidth( tuv.y ) ) );
 	float grout = ( 1.0 - smoothstep( uGrout * 0.5, uGrout, edge ) ) * detail;
 	vec3 bottom = mix( uPoolColor, uGroutColor, grout * 0.7 );
-	vec2 cu = p / uCausticsPeriod;
-	float cdetail = 1.0 - smoothstep( 0.08, 0.35, max( fwidth( cu.x ), fwidth( cu.y ) ) );
+	// 焦散：两层不同尺度 + 不同朝向的图案叠加。
+	// 单层图案按 uCausticsPeriod 平铺，远处一眼就是一格一格的重复（S14 反馈图4）；
+	// 第二层用 0.63 倍的周期再旋转 0.9 rad，两层周期不可通约，拼不出可见的重复单元。
+	vec2 cu1 = p / uCausticsPeriod;
+	vec2 cu2 = mat2( 0.6216, -0.7833, 0.7833, 0.6216 ) * p / ( uCausticsPeriod * 0.63 )
+		+ vec2( 0.37, -0.21 );
+	float cdetail1 = 1.0 - smoothstep( 0.08, 0.35, max( fwidth( cu1.x ), fwidth( cu1.y ) ) );
+	float cdetail2 = 1.0 - smoothstep( 0.08, 0.35, max( fwidth( cu2.x ), fwidth( cu2.y ) ) );
 	// 焦散按“围绕 1 的调制”加：亮线提亮、暗处压暗，平均亮度不变（直接加会把整片池底抬亮）
-	float cz = min( caustics( cu, uTime * 0.6 ), 1.6 );
-	bottom *= 1.0 + ( cz - 0.85 ) * uCaustics * cdetail;
+	float ca1 = min( caustics( cu1, uTime * 0.6 ), 1.6 );
+	float ca2 = min( caustics( cu2, uTime * 0.37 + 0.71 ), 1.6 );
+	float cz = 0.62 * ca1 + 0.38 * ca2;
+	bottom *= 1.0 + ( cz - 0.85 ) * uCaustics * ( 0.62 * cdetail1 + 0.38 * cdetail2 );
 	bottom = mix( bottom, uDeepColor, clamp( vDepth / uDeepRange, 0.0, 1.0 ) * uDeepMix );
 	// 池底自身的漫反射率：手电光斑要按它着色，不能乘到 bottom 上（夜里 bottom 已经是 0）
 	vec3 albedo = bottom;

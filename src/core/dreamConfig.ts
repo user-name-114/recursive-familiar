@@ -47,7 +47,7 @@ export const world = {
   columnSize: [1.2, 2.0] as readonly number[],
   /** 大面几何细分步长（m）：顶点烘焙的分辨率来源，不降级。 */
   subdivision: 2,
-  groundPool: { width: 24, depth: 16, waterDepth: 1.8, waterOffset: -0.15 },
+  groundPool: { width: 24, depth: 16, waterDepth: 1.8, waterOffset: -0.32 },
   skylight: { width: 4, length: 32, coverage: [0.12, 0.22] as readonly number[], clearance: 12 },
   lamp: { grid: 8, width: 0.6, length: 1.2, maxDistance: 8, deadRatioMax: 0.15 },
   /** 'infinite' 周期平铺；'bounded' 单 tile + 外圈高窗边界墙（low 档默认）。 */

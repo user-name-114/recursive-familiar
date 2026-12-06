@@ -1,4 +1,4 @@
-﻿import * as THREE from 'three';
+import * as THREE from 'three';
 import type { DreamConfig } from '../core/dreamConfig';
 import {
   cellIndex,
@@ -282,14 +282,28 @@ function addRoundPool(
   poolColor: RGB,
   deckColor: RGB,
   sideColor: RGB,
+  cell: number,
 ): void {
   const circle = pool.round;
   if (!circle) return;
   const isRecess = pool.floorY < baseY;
 
   if (isRecess) {
-    // 下沉圆池：格块四角用框盖住（框是楼板面，用板色），圆筒壁向下，圆底
-    addRing(soup, pool.bounds, circle, baseY, 1, deckColor);
+    // 下沉圆池：格块四角用框盖住（框是楼板面，用板色），圆筒壁向下，圆底。
+    // 关键：这里的"方格"必须和楼板开洞用同一个 —— pool.cells 换算出的格子范围，
+    // 不能直接用 pool.bounds。两者差半个格子时，圆形区域外接方格的四角就会露缝
+    // （S14 反馈图2）。再向外垫一块更低 1.5 mm 的围裙兜底，被楼板压住的部分看不见。
+    const plan = rectToPlan(pool.cells, cell);
+    addRing(soup, plan, circle, baseY - 0.0015, 1, deckColor);
+    const ap = 0.25;
+    addRing(
+      soup,
+      { x0: plan.x0 - ap, z0: plan.z0 - ap, x1: plan.x1 + ap, z1: plan.z1 + ap },
+      circle,
+      baseY - 0.003,
+      1,
+      deckColor,
+    );
     addCylinder(soup, circle, pool.floorY, baseY, true, poolColor);
     addDisc(soup, circle, pool.floorY, 1, poolColor);
     return;
@@ -390,7 +404,7 @@ function buildLayerGeometry(spec: ModuleSpec, index: number, cfg: DreamConfig): 
 
   for (const pool of pools) {
     if (pool.round) {
-      addRoundPool(soup, pool, yTop, poolColor, slabColor, sideColor);
+      addRoundPool(soup, pool, yTop, poolColor, slabColor, sideColor, cell);
       continue;
     }
     const b = pool.bounds;
