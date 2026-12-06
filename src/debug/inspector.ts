@@ -240,6 +240,7 @@ export function installInspector(handle: DebugHandle, search: string): Inspector
       note = 'NoClip：碰撞暂缓（S7 简化），相机恒可穿行';
     }
   };
+  const camDir = new THREE.Vector3();
   const onMove = (e: MouseEvent): void => {
     ndc.set((e.clientX / window.innerWidth) * 2 - 1, -(e.clientY / window.innerHeight) * 2 + 1);
   };
@@ -254,6 +255,19 @@ export function installInspector(handle: DebugHandle, search: string): Inspector
       const rig = handle.lightRig?.snapshot();
       const snap = handle.snapshot?.();
       const programs = handle.engine.renderer.info.programs?.length ?? 0;
+      // S18：相机位置必须能读出来 —— 反馈问题时报"哪个 tile 的哪个位置"才定位得了。
+      // 模块每 period 米重复一次，所以额外给出"模块内坐标"（0~128），
+      // 这个坐标对每个重复的模块都是同一个位置。
+      const cam = handle.engine.camera;
+      cam.getWorldDirection(camDir);
+      const period = handle.cfg.world.period;
+      const wrap = (v: number): number => ((v % period) + period) % period;
+      const yaw = (Math.atan2(-camDir.x, -camDir.z) * 180) / Math.PI;
+      const pitch = (Math.asin(Math.min(1, Math.max(-1, camDir.y))) * 180) / Math.PI;
+      const camLine =
+        `cam=(${cam.position.x.toFixed(1)}, ${cam.position.y.toFixed(1)}, ${cam.position.z.toFixed(1)})` +
+        ` 模块内=(${wrap(cam.position.x).toFixed(1)}, ${wrap(cam.position.z).toFixed(1)})` +
+        ` yaw=${yaw.toFixed(0)}° pitch=${pitch.toFixed(0)}°`;
       const lines = [
         'F pick · G dump spec · P dump frame · B 结构盒线框 · N NoClip',
         rig
@@ -262,6 +276,7 @@ export function installInspector(handle: DebugHandle, search: string): Inspector
         snap
           ? `seed=${handle.spec.seed} tile=(${snap.tileX},${snap.tileZ}) tiles=${snap.tileCount} ${snap.chapter} variant=[${snap.variant.active.join('+') || 'none'}]`
           : '',
+        camLine,
         note,
       ];
       box.textContent = lines.filter(Boolean).join('\n');
