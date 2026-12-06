@@ -24,7 +24,7 @@ export interface LightShaftsOptions {
 }
 
 export interface LightShafts {
-  update(tiles: readonly TileRef[]): void;
+  update(tiles: readonly TileRef[], camera?: THREE.Camera): void;
   /** 光柱强度（S9 的时间曲线写这里；只改 uniform）。 */
   readonly gain: { value: number };
   /** 运行期降级：关掉光柱（只切 visible，不 dispose → program 不重编译）。 */
@@ -71,10 +71,12 @@ const FRAGMENT = [
   '	float across = 1.0 - 0.18 * vShaftUv.x * vShaftUv.x;',
   '	// 底端在 8% 高度内淡到 0：光筒不许在地面上留下硬边/白楔形',
   '	float along = smoothstep( 0.0, 0.08, vShaftUv.y ) * mix( 0.35, 1.0, vShaftUv.y );',
-  '	// 掠射柔化：只是把轮廓边缘的台阶压平，不能真的按 |N·V| 衰减 ——',
-  '	// 站在光筒里往上看时墙面正好侧对镜头（N·V→0），那样整根光柱会消失。',
-  '	float facing = abs( dot( normalize( vNormalV ), normalize( - vPosV ) ) );',
-  '	facing = pow( clamp( facing, 0.0, 1.0 ), 0.7 );',
+  '	// 掠射项：**只有侧对着镜头**的筒壁才发光。',
+  '	// 之前用的是 |N·V|^0.7（正对镜头最亮），结果站进光筒里时整面筒壁被当成一块',
+  '	// 竖直的亮平面铺满画面（反馈图2）。光筒应该是个"体积感"，正对着看的时候',
+  '	// 什么都看不到，掠射的轮廓边缘才亮——所以取 1-|N·V|。',
+  '	float facing = 1.0 - abs( dot( normalize( vNormalV ), normalize( - vPosV ) ) );',
+  '	facing = pow( clamp( facing, 0.0, 1.0 ), 1.2 ) * 1.8;',
   '	float fogFactor = 1.0 - exp( - uFogDensity * uFogDensity * vViewZ * vViewZ );',
   '	float alpha = across * along * facing * uGain * ( 1.0 - clamp( fogFactor, 0.0, 1.0 ) );',
   '	if ( alpha <= 0.0005 ) discard;',
@@ -208,16 +210,18 @@ export function createLightShafts(options: LightShaftsOptions): LightShafts {
   // 'none' 档：不进场景（顶点烘焙与细分不降级，砍的是半透明叠加的填充率）
   if (tier !== 'none') scene.add(mesh);
 
+  let enabled = true;
   const offset = new THREE.Matrix4();
 
   return {
     gain,
     counts: { skylight: tier === 'none' ? 0 : skylightQuads, symbol: tier === 'none' ? 0 : symbolQuads },
-    setEnabled(enabled: boolean): void {
+    setEnabled(next: boolean): void {
+      enabled = next;
       if (tier === 'none') return;
       mesh.visible = enabled;
     },
-    update(tiles: readonly TileRef[]): void {
+    update(tiles: readonly TileRef[], camera?: THREE.Camera): void {
       if (tier === 'none') return;
       let count = 0;
       for (const tile of tiles) {
@@ -228,6 +232,20 @@ export function createLightShafts(options: LightShaftsOptions): LightShafts {
       mesh.count = count;
       mesh.instanceMatrix.needsUpdate = true;
       if (count > 0) mesh.computeBoundingSphere();
+
+      // 站进光筒里就不画：筒壁正对镜头时会被当成一块竖直的亮平面铺满画面
+      // （反馈图2）。相机是世界坐标，模块每 period 米重复，先折回模块内再比较。
+      if (camera) {
+        const wrap = (v: number): number => ((v % period) + period) % period;
+        const cx = wrap(camera.position.x);
+        const cz = wrap(camera.position.z);
+        const inside = spec.skylights.some((sky) => {
+          const circle = sky.round;
+          if (!circle) return false;
+          return Math.hypot(cx - circle.x, cz - circle.z) < circle.r * shaftCfg.radiusRatio - 0.5;
+        });
+        mesh.visible = enabled && !inside;
+      }
 
       const fog = scene.fog as THREE.FogExp2 | null;
       if (fog) fogDensity.value = fog.density;

@@ -384,7 +384,7 @@ const loop = createLoop(
     lightRig.update(dt);
     water.update(engine.camera.position, tileField.activeTiles, time);
     luminaires.update(tileField.activeTiles, time);
-    shafts.update(tileField.activeTiles);
+    shafts.update(tileField.activeTiles, engine.camera);
     props.update(tileField.activeTiles, time);
 
     // 音景：各层增益跟随灯光轴 / 时间轴 / 章节 / 离水面距离（SPEC §3.4）
@@ -467,7 +467,7 @@ const debugHandle: DebugHandle = {
       lightRig.update(0);
       water.update(engine.camera.position, tileField.activeTiles, time);
       luminaires.update(tileField.activeTiles, time);
-      shafts.update(tileField.activeTiles);
+      shafts.update(tileField.activeTiles, engine.camera);
       props.update(tileField.activeTiles, time);
       pipeline.render(0);
       const rig = lightRig.snapshot();
