@@ -264,6 +264,11 @@ function createUniforms(cfg: DreamConfig, uniforms: LightmapUniforms, noise: THR
     uTorchGain: { value: 0 },
     uTorchCos: { value: Math.cos(cfg.lighting.torch.angle) },
     uTorchCosInner: { value: Math.cos(cfg.lighting.torch.angle * (1 - cfg.lighting.torch.penumbra)) },
+    // S17：天花板灯阵在水面上的高光（没有它，白天只有贴着水面掠射才看得见"反光"）
+    uLampPeriod: { value: cfg.world.period / cfg.world.lamp.grid },
+    uLampY: { value: 8.3 },
+    uLampSpec: { value: 2.6 },
+    uLampGloss: { value: 280 },
   };
 }
 
@@ -543,6 +548,14 @@ export function createWater(options: WaterOptions): WaterSurface {
         }
       }
       nearest = best ? best.d : Number.POSITIVE_INFINITY;
+      // S17：灯阵在水面上的高光要知道"头顶那层天花板"的高度（水面高光的虚像位置）
+      if (best) {
+        const heights = cfg.world.layerHeights;
+        const clear = (heights[best.pool.layer] ?? heights[0]!) - cfg.world.slabThickness;
+        const lampY = layerBaseY(best.pool.layer, cfg) + clear;
+        fieldUniforms.uLampY.value = lampY;
+        if (mirrorUniforms) mirrorUniforms.uLampY.value = lampY;
+      }
       if (!reflector || !mirrorOn || dry || !best) return;
       if (!current || !currentAlive || best.d < currentDistance - cfg.water.hysteresis) {
         current = { pool: best.pool, tx: best.tx, tz: best.tz };

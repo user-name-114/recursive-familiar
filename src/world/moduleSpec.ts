@@ -1,4 +1,4 @@
-﻿import { dreamConfig, layerBaseY, type DreamConfig } from '../core/dreamConfig';
+import { dreamConfig, layerBaseY, type DreamConfig } from '../core/dreamConfig';
 
 /**
  * moduleSpec.ts —— 周期模块结构生成（纯函数）。

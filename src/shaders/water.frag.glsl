@@ -44,6 +44,10 @@ uniform vec3 uTorchColor;
 uniform float uTorchGain;
 uniform float uTorchCos;
 uniform float uTorchCosInner;
+uniform float uLampPeriod;
+uniform float uLampY;
+uniform float uLampSpec;
+uniform float uLampGloss;
 
 varying vec4 vUv;
 varying vec3 vWorld;
@@ -95,12 +99,14 @@ void main() {
 	float detail = 1.0 - smoothstep( 0.12, 0.5, max( fwidth( tuv.x ), fwidth( tuv.y ) ) );
 	float grout = ( 1.0 - smoothstep( uGrout * 0.5, uGrout, edge ) ) * detail;
 	vec3 bottom = mix( uPoolColor, uGroutColor, grout * 0.7 );
-	// 焦散：两层不同尺度 + 不同朝向的图案叠加。
+	// 焦散：两层不同尺度 + 不同朝向的图案叠加，再按噪声做一次域扭曲（domain warp）。
 	// 单层图案按 uCausticsPeriod 平铺，远处一眼就是一格一格的重复（S14 反馈图4）；
-	// 第二层用 0.63 倍的周期再旋转 0.9 rad，两层周期不可通约，拼不出可见的重复单元。
-	vec2 cu1 = p / uCausticsPeriod;
-	vec2 cu2 = mat2( 0.6216, -0.7833, 0.7833, 0.6216 ) * p / ( uCausticsPeriod * 0.63 )
-		+ vec2( 0.37, -0.21 );
+	// 第二层用 0.63 倍的周期再旋转 0.9 rad；两层再各自被同一张大尺度噪声推开，
+	// 周期格点被打散，拼不出可见的重复单元。
+	vec2 warp = ( texture2D( tNoise, p * 0.017 + vec2( 0.13, 0.41 ) ).xy * 2.0 - 1.0 ) * 0.5;
+	vec2 cu1 = ( p + warp * uCausticsPeriod * 1.7 ) / uCausticsPeriod;
+	vec2 cu2 = mat2( 0.6216, -0.7833, 0.7833, 0.6216 ) * ( p + warp * uCausticsPeriod * 1.3 )
+		/ ( uCausticsPeriod * 0.63 ) + vec2( 0.37, -0.21 );
 	float cdetail1 = 1.0 - smoothstep( 0.08, 0.35, max( fwidth( cu1.x ), fwidth( cu1.y ) ) );
 	float cdetail2 = 1.0 - smoothstep( 0.08, 0.35, max( fwidth( cu2.x ), fwidth( cu2.y ) ) );
 	// 焦散按“围绕 1 的调制”加：亮线提亮、暗处压暗，平均亮度不变（直接加会把整片池底抬亮）
@@ -138,7 +144,29 @@ void main() {
 		torchSpec = spec * torch * 2.5 * ( 1.0 - F * 0.6 );
 	}
 
+	// ── 天花板灯阵高光（S17）──
+	// 灯是 16 m 网格的规则阵列，取最近 2×2 盏算 Blinn-Phong。
+	// 没有这一项时，只有相机贴近水面（F≈1 的掠射区）才看得见"反光"，
+	// 站在池边平视几乎没有 —— 反馈图5。
+	vec3 lampSpec = vec3( 0.0 );
+	if ( uLampSpec > 0.0 ) {
+		vec2 cellL = floor( p / uLampPeriod );
+		for ( int ix = 0; ix < 2; ix ++ ) {
+			for ( int iz = 0; iz < 2; iz ++ ) {
+				vec2 lp = ( cellL + vec2( float( ix ), float( iz ) ) + 0.5 ) * uLampPeriod;
+				vec3 toL = vec3( lp.x - p.x, uLampY - vWorld.y, lp.y - p.y );
+				float d2L = dot( toL, toL );
+				vec3 Ld = toL * inversesqrt( max( d2L, 1e-4 ) );
+				vec3 Hl = normalize( Ld + V );
+				float sp = pow( max( dot( N, Hl ), 0.0 ), uLampGloss );
+				lampSpec += vec3( sp / ( 1.0 + d2L * 0.01 ) );
+			}
+		}
+		lampSpec *= uLampSpec * light * uLampGain;
+	}
+
 	vec3 col = mix( bottom, refl, F );
+	col += uCeilColor * lampSpec;
 	col += uTorchColor * torchSpec;
 
 	// ── 雾：与 FogExp2 同式 ──

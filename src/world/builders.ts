@@ -182,7 +182,14 @@ function segments(r: number): number {
   return Math.max(24, Math.ceil((2 * Math.PI * r) / 2));
 }
 
-/** 方形格块减圆的框：盖住格块四角，让开口看起来是圆的。 */
+/**
+ * 方形格块减圆的框：盖住格块四角，让开口看起来是圆的。
+ *
+ * 每段只有一个四边形（不再沿半径细分）：三角形预算只剩 ~7k（SPEC §2.5 的 1.2M，
+ * 实测 1,192,486），任何径向细分都会超。曾经试过径向切 4 段来让烘焙的顶点色
+ * 更平滑，结果 +54k 三角形直接爆预算，而且那块白楔的形状一点没变 —— 说明它不是
+ * 采样密度问题，得从烘焙那侧查（记在 progress 里，未解）。
+ */
 function addRing(
   soup: QuadSoup,
   square: PlanRect,
@@ -289,11 +296,9 @@ function addRoundPool(
   const isRecess = pool.floorY < baseY;
 
   if (isRecess) {
-    // 下沉圆池：格块四角用框盖住（框是楼板面，用板色），圆筒壁向下，圆底。
-    // 关键：这里的"方格"必须和楼板开洞用同一个 —— pool.cells 换算出的格子范围，
-    // 不能直接用 pool.bounds。两者差半个格子时，圆形区域外接方格的四角就会露缝
-    // （S14 反馈图2）。框要和板面严格共面：压到板面以下哪怕 1.5 mm，那圈顶点
-    // 在烘焙里会被当成"板子下面的点"，明暗和周围地面接不上，四角就是一块亮楔。
+    // 下沉圆池：圆筒壁 + 圆底 + "方形减圆的框"。
+    // 注意：pool 的洞**不在** spec.holes 里（spec.holes 只有中庭），所以这圈框是
+    // 唯一盖住"格块四角"的东西，删掉它整块格块就露空（实测直接看到下面那层白面）。
     const plan = rectToPlan(pool.cells, cell);
     addRing(soup, plan, circle, baseY, 1, deckColor);
     addCylinder(soup, circle, pool.floorY, baseY, true, poolColor);
