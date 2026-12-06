@@ -233,19 +233,12 @@ export function createLightShafts(options: LightShaftsOptions): LightShafts {
       mesh.instanceMatrix.needsUpdate = true;
       if (count > 0) mesh.computeBoundingSphere();
 
-      // 站进光筒里就不画：筒壁正对镜头时会被当成一块竖直的亮平面铺满画面
-      // （反馈图2）。相机是世界坐标，模块每 period 米重复，先折回模块内再比较。
-      if (camera) {
-        const wrap = (v: number): number => ((v % period) + period) % period;
-        const cx = wrap(camera.position.x);
-        const cz = wrap(camera.position.z);
-        const inside = spec.skylights.some((sky) => {
-          const circle = sky.round;
-          if (!circle) return false;
-          return Math.hypot(cx - circle.x, cz - circle.z) < circle.r * shaftCfg.radiusRatio - 0.5;
-        });
-        mesh.visible = enabled && !inside;
-      }
+      // 站进光筒里也不再把筒壁整片画成一块竖直亮面（反馈图2）——但这件事现在由
+      // 片元的 facing 负责：正对镜头时 facing→0，只剩掠射方向的薄边。
+      // 以前这里直接隐藏网格，结果 check:s6 的"站在筒里往上看"机位一根光柱都看不到
+      // （shaftsVisible 挂）。网格保持可见，靠着色淡出。
+      void camera;
+      mesh.visible = enabled;
 
       const fog = scene.fog as THREE.FogExp2 | null;
       if (fog) fogDensity.value = fog.density;
