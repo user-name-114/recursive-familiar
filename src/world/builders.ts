@@ -406,26 +406,48 @@ function buildLayerGeometry(spec: ModuleSpec, index: number, cfg: DreamConfig): 
     }
   }
 
-  // 跨中庭连桥：顶面比楼板低 2 mm，避免与楼板重叠处 z-fighting
+  // 跨中庭连桥：桥面**只铺在楼板没有格块的地方**（也就是洞口上），与楼板严丝合缝。
+  // 之前是整块桥面压低 2 mm 躲 z-fighting，结果桥两端压在楼板上的那一段：
+  // 一是低 2 mm 的缝要用裙边补，二是烘焙把它当成"板内点"压暗 → 桥两端亮度明显偏暗。
+  // 现在按格块裁：实心格不画（楼板已经铺了），只画洞口上的格子与它们的外缘侧面。
   for (const bridge of spec.bridges) {
     if (bridge.layer !== index) continue;
     const b = bridge.box;
-    const w = b.x1 - b.x0;
-    const d = b.z1 - b.z0;
-    soup.quad(b.x0, b.y1 - 0.002, b.z0, w, 0, 0, 0, 0, d, 0, 1, 0, slabColor, step);
-    // 2 mm 的高差要补一圈裙边：否则桥面与楼板/洞口环之间是一条贯通的缝，
-    // 掠射角看过去就是一条"虚线"（图3/图6 那种细线）。
-    soup.quad4(b.x0, b.y1 - 0.002, b.z0, b.x1, b.y1 - 0.002, b.z0, b.x1, b.y1, b.z0, b.x0, b.y1, b.z0, 0, 0, -1, sideColor);
-    soup.quad4(b.x0, b.y1 - 0.002, b.z1, b.x0, b.y1, b.z1, b.x1, b.y1, b.z1, b.x1, b.y1 - 0.002, b.z1, 0, 0, 1, sideColor);
-    soup.quad4(b.x0, b.y1 - 0.002, b.z0, b.x0, b.y1, b.z0, b.x0, b.y1, b.z1, b.x0, b.y1 - 0.002, b.z1, -1, 0, 0, sideColor);
-    soup.quad4(b.x1, b.y1 - 0.002, b.z0, b.x1, b.y1 - 0.002, b.z1, b.x1, b.y1, b.z1, b.x1, b.y1, b.z0, 1, 0, 0, sideColor);
-    soup.matte = 1;
-    soup.quad(b.x0, b.y0, b.z0, w, 0, 0, 0, 0, d, 0, -1, 0, sideColor, step);
-    soup.matte = 0;
-    soup.quad(b.x0, b.y0, b.z0, w, 0, 0, 0, thickness, 0, 0, 0, -1, sideColor, step);
-    soup.quad(b.x0, b.y0, b.z1, w, 0, 0, 0, thickness, 0, 0, 0, 1, sideColor, step);
-    soup.quad(b.x0, b.y0, b.z0, 0, 0, d, 0, thickness, 0, -1, 0, 0, sideColor, step);
-    soup.quad(b.x1, b.y0, b.z0, 0, 0, d, 0, thickness, 0, 1, 0, 0, sideColor, step);
+    const cx0 = Math.floor(b.x0 / cell);
+    const cx1 = Math.ceil(b.x1 / cell) - 1;
+    const cz0 = Math.floor(b.z0 / cell);
+    const cz1 = Math.ceil(b.z1 / cell) - 1;
+    for (let cz = cz0; cz <= cz1; cz++) {
+      for (let cx = cx0; cx <= cx1; cx++) {
+        if (solid(cx, cz)) continue;
+        const x0 = Math.max(cx * cell, b.x0);
+        const x1 = Math.min(cx * cell + cell, b.x1);
+        const z0 = Math.max(cz * cell, b.z0);
+        const z1 = Math.min(cz * cell + cell, b.z1);
+        const w = x1 - x0;
+        const d = z1 - z0;
+        if (w <= 0 || d <= 0) continue;
+        soup.quad(x0, b.y1, z0, w, 0, 0, 0, 0, d, 0, 1, 0, slabColor, step);
+        if (index > 0) {
+          soup.matte = 1;
+          soup.quad(x0, b.y0, z0, w, 0, 0, 0, 0, d, 0, -1, 0, sideColor, step);
+          soup.matte = 0;
+        }
+        const h = b.y1 - b.y0;
+        if (!solid(cx, cz - 1)) {
+          soup.quad(x0, b.y0, z0, w, 0, 0, 0, h, 0, 0, 0, -1, sideColor, step);
+        }
+        if (!solid(cx, cz + 1)) {
+          soup.quad(x0, b.y0, z1, w, 0, 0, 0, h, 0, 0, 0, 1, sideColor, step);
+        }
+        if (!solid(cx - 1, cz)) {
+          soup.quad(x0, b.y0, z0, 0, 0, d, 0, h, 0, -1, 0, 0, sideColor, step);
+        }
+        if (!solid(cx + 1, cz)) {
+          soup.quad(x1, b.y0, z0, 0, 0, d, 0, h, 0, 1, 0, 0, sideColor, step);
+        }
+      }
+    }
   }
 
   for (const pool of pools) {
